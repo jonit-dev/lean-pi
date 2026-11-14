@@ -14,7 +14,7 @@ Mined on 2026-11-14 from 610 parent session files (2026-10-27 to 2026-11-14): 30
 
 | # | Errors | Message | Root cause (verified) |
 |---|---|---|---|
-| F1 | 21 | `Failed to start async run … does not provide @earendil-works/pi-agent-core/node, @earendil-works/chord, @earendil-works/chord/context` | `pi-subagents` is pinned at 0.70.1 (`package.json:79`). Its `resolveHostPeerAliases` treats only Pi `0.x` below 0.85 as a host without `chord` (`node_modules/pi-subagents/src/runs/background/runner-aliases.js:139-141`). The host is Pi 1.5.0, which ships no `chord`. First error 2026-10-28, latest 2026-11-14. The upstream changelog lists this exact message as fixed after 0.77. The newest release is 0.88.1 and needs Pi 1.2.0 or newer. |
+| F1 | 21 | `Failed to start async run … does not provide @earendil-works/pi-agent-core/node, @earendil-works/chord, @earendil-works/chord/context` | `pi-subagents` is pinned at 0.70.1 (`package.json:79`). Its `resolveHostPeerAliases` treats only Pi `0.x` below 0.85 as a host without `chord` (`node_modules/pi-subagents/src/runs/background/runner-aliases.js:139-141`). The host is Pi 1.5.0, which ships no `chord`. First error 2026-10-28, latest 2026-11-14. The upstream changelog lists this exact message as fixed after 0.77. The newest release is 0.88.1 and needs Pi 1.2.0 or newer. A second cause sits under that version check: in 0.70.1 `HOST_PEER_ALIASES` lists `@earendil-works/pi-agent-core/node` without an `optional` flag (`runner-aliases.js:19`), and Pi 1.5.0's `pi-agent-core` exports only `.` and `./package.json`, so that specifier is unresolved regardless of the chord test. 0.88.1 marks it `optional: true` and skips an optional subpath the host does not declare (`runner-aliases.js:20,150-151`), so the upgrade resolves it — do not assert the alias is present, assert `missing` is empty. |
 | F2 | 12 | `Agent 'claude-code' uses runner.type='external-cli' … does not support: model override` | The parent passed `model`. The routing hook leaves a call with a model alone (`src/subagents/route.ts:45`). |
 | F3 | 11 | `… which currently supports async/background execution only` | The parent passed `async: false`, or omitted it. LeanPi writes `asyncByDefault: false` (`src/subagents/index.ts:122`), but the six external agents are async only. The tool description says "Async follows asyncByDefault (normally true)", which is false here. |
 | F4 | 21 | 403 `Model access is disabled` (12), 402 `Insufficient account funds` (9) | The parent passed a metered model such as `opencode/claude-opus-5-5:high`. 114 of the calls carry an explicit `model`, so LeanPi's routing did not run for them. |
@@ -62,15 +62,15 @@ Risk: the upgrade can change the tool schema or the description. Pi then declare
 **Implementation:** Write the alias test first and see it fail at 0.70.1. Upgrade. Read the upstream changelog from 0.71 to the target for breaking changes to `globalConcurrencyLimit`, `asyncByDefault` and the paths LeanPi imports.
 **Verification:** `pnpm vitest run tests/subagents tests/cli tests/wiring.spec.ts` — AC-2.
 
-- [ ] AC-2 [local]: The package's peer alias resolution passes for the installed host. proof: new test in `tests/subagents/` that calls `resolveHostPeerAliases` with the installed Pi package root and expects no missing specifier, red at 0.70.1 / green after — Evidence: pending.
+- [ ] AC-2 [local]: The package's peer alias resolution passes for the installed host. proof: new test in `tests/subagents/` that calls `resolveHostPeerAliases` with the installed Pi package root and expects an empty `missing` list — the `/node` specifier is optional on 0.88.1 and correctly absent from `aliases` on a host without that export — Evidence: pending.
 
 #### Phase 2: External agents accept the call
 **Status:** NOT STARTED
 **Files:** `src/subagents/route.ts`, `tests/subagents/route.spec.ts`
-**Implementation:** Move the `agentRunner` check ahead of the `input.model` / `input.async` early return for the external case. Keep the native path byte-identical.
+**Implementation:** Move the `agentRunner` check ahead of the `input.model` / `input.async` early return, and ahead of the `routePins().model !== undefined` return at `route.ts:46`: under a `/model` pin the external branch must still normalize, or F2 and F3 stay alive for every pinned session. Keep the native path byte-identical.
 **Verification:** `pnpm vitest run tests/subagents/route.spec.ts` — AC-3, AC-4.
 
-- [ ] AC-3 [local]: A `subagent` call to an external-cli agent that carries `model` plus `async: false` reaches upstream with `async: true`, without `model`. proof: new case in `tests/subagents/route.spec.ts` through the registered `tool_call` hook, red before / green after — Evidence: pending.
+- [ ] AC-3 [local]: A `subagent` call to an external-cli agent that carries `model` plus `async: false` reaches upstream with `async: true`, without `model`. proof: new case in `tests/subagents/route.spec.ts` through the registered `tool_call` hook, with and without a `/model` pin, red before / green after — Evidence: pending.
 - [ ] AC-4 [local]: A call to a native agent is routed as before. proof: the existing `tests/subagents/route.spec.ts` cases pass unchanged — Evidence: pending.
 
 #### Phase 3: KPI and live proof

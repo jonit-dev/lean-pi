@@ -19,7 +19,7 @@ Mined on 2026-11-14 from 610 session files (2026-10-27 to 2026-11-14): 149 `mcp_
 | F3 | ⚠️ Every MCP call has a fixed 20 s limit | 3 errors: `the MCP server did not answer within 20000ms`, all on `evaluate_script`. | The limit is a constant (`src/mcp/client.ts:25,175`). `registerMcpCommand` passes no `timeoutMs` (`src/mcp/command.ts:56-62`). The abort signal does not reach `pool.callTool` (`src/mcp/tools.ts:48-55`), so Esc does not stop a call. |
 | F4 | ⚠️ A stdio server that exits stays "connected" | No session shows it. Code only. | On exit only the channel fails (`src/mcp/client.ts:264-265`). The dead handle stays in `connections` (`src/mcp/client.ts:441`), so each later call fails at once. |
 
-F1 also costs cache — unverified. Pi is believed to declare a changed tool definition again before the next request, which would make the provider read the whole conversation without its prompt cache; nothing in the installed `pi-subagents` 0.70.1 docs states that rule, so PRD-060's instrument is what would prove it. A tool set that changes on each user turn is one candidate for the 83 full cache misses in PRD-060.
+F1 also costs cache — unverified. Pi 1.5.0 rebuilds the tool loadout per request and appends a system-prompt diff section when the tool list moved (`pi-coding-agent` 1.5.0 `agent-session.js:1341-1347`, `_preparePromptAndToolLoadout`); whether that diff costs the provider cache is unverified, so PRD-060's instrument is what would prove it. A tool set that changes on each user turn is one candidate for the 83 full cache misses in PRD-060.
 
 Checked and kept out of scope:
 
@@ -71,7 +71,7 @@ flowchart LR
 **Implementation:** Read `mcp.timeoutMs` next to `mcp.maxTools` in `mcpConfigOf` (`src/mcp/catalog.ts:118`; `:106` is the `DEFAULT_MAX_TOOLS` constant). Pass the signal from `execute` to the request. On process exit, delete the connection entry. Add the FR line for the configurable call limit (`src/CLAUDE.md:5`): `mcp.timeoutMs` is new behavior.
 **Verification:** `pnpm vitest run tests/mcp/client.test.ts` — AC-4, AC-5.
 
-- [ ] AC-4 [local]: `mcp.timeoutMs: 60000` lets a 30 s tool call succeed, and an aborted call returns before the limit. proof: `tests/mcp/client.test.ts` with the existing fake server — Evidence: pending.
+- [ ] AC-4 [local]: `mcp.timeoutMs: 60000` lets a 30 s tool call succeed, and an aborted call returns before the limit. proof: `tests/mcp/client.test.ts` with the existing fake server and fake timers — a 30 s call under vitest's 5 s default timeout would flake — Evidence: pending.
 - [ ] AC-5 [local]: After the stdio server process exits, the next tool call starts it again and succeeds. proof: `tests/mcp/client.test.ts`, red before / green after — Evidence: pending.
 
 #### Phase 3: Prove it live
