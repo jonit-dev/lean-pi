@@ -36,6 +36,15 @@ export interface GoalCommandDeps {
 	now?: () => Date;
 }
 
+/**
+ * The line for a goal left running by an earlier session: bare `/goal` gives it
+ * when asked, and `session_start` gives it once at start, so the wording lives in
+ * one place (PRD-064).
+ */
+export function earlierGoalNotice(goal: { text: string }): string {
+	return `⚠️ a goal from an earlier session is not running here: "${goal.text}"\n   /goal ${goal.text} to set it again · /goal stop to drop it`;
+}
+
 export function createGoalHandler(deps: GoalCommandDeps): CommandHandler {
 	return (args: string, context: CommandContext): CommandResult | Promise<CommandResult> => {
 		const cwd = context.cwd || deps.cwd;
@@ -88,9 +97,7 @@ export function createGoalHandler(deps: GoalCommandDeps): CommandHandler {
 		// An active record from an earlier session is reported, never resumed: it no
 		// longer reaches any prompt, and the user is the one who decides it is still
 		// wanted. Without this line its disappearance would look like data loss.
-		if (running?.active === true) {
-			return { ok: true, text: `⚠️ a goal from an earlier session is not running here: "${running.text}"\n   /goal ${running.text} to set it again · /goal stop to drop it` };
-		}
+		if (running?.active === true) return { ok: true, text: earlierGoalNotice(running) };
 
 		const prd = deps.prd?.() ?? null;
 		if (!prd) {

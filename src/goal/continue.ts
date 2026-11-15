@@ -29,9 +29,21 @@ export interface SettledTurn {
 	ask: string | undefined;
 	/** The last assistant reply's text. */
 	answer: string;
+	/** Pi's own context usage, `null` right after a compaction. The model used to guess it, and guessed low (PRD-064). */
+	contextPercent?: number;
 }
 
 export type GoalNext = { continue: string } | { stopped: string } | undefined;
+
+/**
+ * The last line of every continuation prompt: the real context level, because the
+ * model guessed it and stopped a goal at 41% in use (PRD-064). Pi compacts on its
+ * own, so no level is a reason to stop, hand off or write BLOCKED.
+ */
+function contextNote(percent: number | undefined): string {
+	const level = percent === undefined ? "" : `Context: ${percent}% of the window is in use. `;
+	return `${level}LeanPi compacts it automatically. The context level is not a reason to stop, to hand off or to write BLOCKED.`;
+}
 
 /** The last non-empty line, with markdown emphasis and quote marks removed. */
 function lastLine(text: string): string {
@@ -60,7 +72,10 @@ export function goalContinuation(store: GoalStore, sessionId: string | undefined
 	// independent parts still open. Only a BLOCKED that answers the check turn stops.
 	const blocked = /^BLOCKED:\s*(.+)$/.exec(last);
 	if (blocked && turn.ask?.startsWith(GOAL_BLOCKED_PREFIX)) return stop(`BLOCKED: ${blocked[1]} — your next message resumes the goal`, true);
-	if (turn.ask?.startsWith(GOAL_CONTINUE_PREFIX) && !turn.usedTools) {
+	// Only an unmarked reply is a model that talked instead of working. A marked one
+	// goes to its check or verify turn first: a no-tool turn that claimed BLOCKED was
+	// stopped here with the check turn never reached (PRD-064).
+	if (turn.ask?.startsWith(GOAL_CONTINUE_PREFIX) && !turn.usedTools && !blocked && last !== "GOAL_MET") {
 		return stop("BLOCKED: a goal turn made no tool call — your next message resumes the goal", true);
 	}
 	const budget = checkBudget(next, costSoFar());
@@ -69,15 +84,15 @@ export function goalContinuation(store: GoalStore, sessionId: string | undefined
 	store.save(next);
 	if (blocked) {
 		return {
-			continue: `${GOAL_BLOCKED_PREFIX} "${next.text}"\nYou ended with BLOCKED: ${blocked[1]}. That blocks one part, not the goal. Work now on every other part that does not need the user. Decide open questions yourself: when you offered options, take the recommended one. End with the line BLOCKED: <reason> only if no part of the goal can move without the user.`,
+			continue: `${GOAL_BLOCKED_PREFIX} "${next.text}"\nYou ended with BLOCKED: ${blocked[1]}. That blocks one part, not the goal. Work now on every other part that does not need the user. Decide open questions yourself: when you offered options, take the recommended one. End with the line BLOCKED: <reason> only if no part of the goal can move without the user.\n${contextNote(turn.contextPercent)}`,
 		};
 	}
 	if (last === "GOAL_MET") {
 		return {
-			continue: `${GOAL_VERIFY_PREFIX} "${next.text}"\nYou ended with GOAL_MET. Check it before the goal stops. Re-read the goal and list every part it asks for, each with the evidence that it is done. Any open part, a PARTIAL item, a PRD still in active/, or a step you handed to the user that you can run yourself (tests, laptop runs, e2e, builds) means the goal is not met: keep working on it now. End with the line GOAL_MET only if nothing is left. If only the user can unblock it, end with the line BLOCKED: <reason>.`,
+			continue: `${GOAL_VERIFY_PREFIX} "${next.text}"\nYou ended with GOAL_MET. Check it before the goal stops. Re-read the goal and list every part it asks for, each with the evidence that it is done. Any open part, a PARTIAL item, a PRD still in active/, or a step you handed to the user that you can run yourself (tests, laptop runs, e2e, builds) means the goal is not met: keep working on it now. End with the line GOAL_MET only if nothing is left. If only the user can unblock it, end with the line BLOCKED: <reason>.\n${contextNote(turn.contextPercent)}`,
 		};
 	}
 	return {
-		continue: `${GOAL_CONTINUE_PREFIX} "${next.text}"\nKeep working toward it now. Decide open questions yourself. When the goal is fully done and verified, end your reply with the line GOAL_MET. If only the user can unblock it, end with the line BLOCKED: <reason>.`,
+		continue: `${GOAL_CONTINUE_PREFIX} "${next.text}"\nKeep working toward it now. Decide open questions yourself. When the goal is fully done and verified, end your reply with the line GOAL_MET. If only the user can unblock it, end with the line BLOCKED: <reason>.\n${contextNote(turn.contextPercent)}`,
 	};
 }

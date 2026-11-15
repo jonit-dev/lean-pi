@@ -66,7 +66,7 @@ import {
 	type TodoCarrier,
 	type TodoGate,
 } from "./todo/index.js";
-import { createGoalStore, goalContinuation, goalTextSource, isRunningHere, registerGoalCommands, sessionCost } from "./goal/index.js";
+import { createGoalStore, earlierGoalNotice, goalContinuation, goalTextSource, isRunningHere, registerGoalCommands, sessionCost } from "./goal/index.js";
 import { registerReviewCommand, type ReviewCommandDeps } from "./review/index.js";
 import { createLspProvider } from "./lsp/index.js";
 import { LSP_TOOL_NAMES, registerLspTools } from "./lsp/tools.js";
@@ -599,6 +599,7 @@ function installSessionHooks(
 		config: LeanPiConfig;
 		env: NodeJS.ProcessEnv & CredentialEnv;
 		cwd: string;
+		sessionId: () => string;
 	},
 ): void {
 	// First run without a resolved key warns exactly once; the harness keeps
@@ -607,6 +608,11 @@ function installSessionHooks(
 	// previous session's pins: the route overrides and the recorded contract
 	// belonged to the conversation that just went away.
 	pi.on("session_start", async (event, ctx) => {
+		// PRD-064: a goal left running by an earlier session reaches no prompt here,
+		// and its silence read as data loss: say once, at start, what bare `/goal`
+		// already answers when asked. No auto-resume — the owner decides.
+		const stored = createGoalStore(deps.cwd).load();
+		if (stored && (stored.active || stored.blocked) && stored.session_id !== deps.sessionId()) ctx.ui.notify(earlierGoalNotice(stored), "warning");
 		// PRD-056: the launcher used to block on `pi auth check` only to decide
 		// whether to print this warning. Pi fires `session_start` after the editor
 		// is painted, so the probe runs here instead; interactive sessions do not
@@ -1227,6 +1233,8 @@ function installTurnHooks(
 				usedTools: messages.some((message) => message.role === "assistant" && Array.isArray(message.content) && message.content.some((part) => part.type === "toolCall")),
 				ask: lastUser ? messageText(lastUser) : undefined,
 				answer: lastAssistant ? answerText(lastAssistant) : "",
+				// Pi's own number, the one the footer shows; `null` right after a compaction.
+				contextPercent: ctx.getContextUsage()?.percent ?? undefined,
 			},
 			() => sessionCost(deps.cwd, deps.sessionId(), resolveCostConfig(deps.config)),
 		);
@@ -1692,6 +1700,7 @@ export function activate(pi: ExtensionAPI, options: ActivateOptions = {}): LeanP
 		config,
 		env,
 		cwd,
+		sessionId: () => manager.getSessionId(),
 	});
 
 	// The per-turn hooks live in `installTurnHooks` (F7), registered after the

@@ -24,6 +24,45 @@ function setup(limits = { max_turns: 0, max_cost: 0 }) {
 
 const turn = (over: Partial<SettledTurn> = {}): SettledTurn => ({ completed: true, usedTools: true, ask: "do it", answer: "Phase 1 done.", ...over });
 
+const say = (role: "user" | "assistant", text: string) => ({ role, content: [{ type: "text", text }], stopReason: "stop", timestamp: Date.now() });
+
+/** One wired session: Pi's event handlers, the command table, and what the hooks sent. */
+function harness(prefix: string) {
+	const cwd = mkdtempSync(join(tmpdir(), prefix));
+	const env = { HOME: cwd, PATH: "", XDG_CONFIG_HOME: join(cwd, ".config") };
+	writeFileSync(join(cwd, "leanpi.config.yaml"), "backends:\n  local: { type: native, baseUrl: https://example.test }\nmodels:\n  quick: { backend: local, model: cheap }\nlsp: { mode: off }\njev: { mode: disabled }\n");
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
+	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+	const sent: string[] = [];
+	const notifies: string[] = [];
+	// Pi's own number, mutable like the footer's: null right after a compaction.
+	const usage: { percent: number | null } = { percent: 1 };
+	const pi = {
+		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) => handlers.set(event, handler),
+		registerTool: () => {},
+		registerCommand: (name: string, definition: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, definition),
+		registerProvider: () => {},
+		setModel: async () => true,
+		setThinkingLevel: () => {},
+		setSessionName: () => {},
+		getSessionName: () => undefined,
+		appendEntry: () => {},
+		sendUserMessage: (text: string) => sent.push(text),
+	};
+	const ctx = {
+		hasUI: true,
+		cwd,
+		isIdle: () => true,
+		sessionManager: { getSessionId: () => "pi-session", getEntries: () => [], getBranch: () => [] },
+		getContextUsage: () => ({ tokens: 1, contextWindow: 200_000, percent: usage.percent }),
+		modelRegistry: { find: () => undefined },
+		ui: { notify: (text: string) => notifies.push(text), setStatus: () => {}, setWidget: () => {}, input: async () => undefined },
+	};
+	clearLanes();
+	activate(pi as never, { cwd, config: loadConfig(cwd, {}, env), env });
+	return { cwd, ctx, handlers, commands, sent, notifies, usage };
+}
+
 describe("goal continuation on a settled turn", () => {
 	it("continues an active goal after a completed turn and counts the turn", () => {
 		const store = setup();
@@ -88,6 +127,21 @@ describe("goal continuation on a settled turn", () => {
 		expect(next && "continue" in next).toBe(true);
 	});
 
+	it("AC-1: a no-tool continuation turn ending BLOCKED gets the check turn, not the guard", () => {
+		const store = setup();
+		// Row 2132 of the live-studio session: "working context exhausted mid-goal".
+		const next = goalContinuation(store, SESSION, turn({ ask: `${GOAL_CONTINUE_PREFIX} "x"`, usedTools: false, answer: "context is low\n\nBLOCKED: working context exhausted mid-goal" }), () => 0);
+		expect(next && "continue" in next && next.continue.startsWith(GOAL_BLOCKED_PREFIX)).toBe(true);
+		expect(store.load()?.active).toBe(true);
+	});
+
+	it("AC-2: a no-tool continuation turn ending GOAL_MET gets the verify turn", () => {
+		const store = setup();
+		const next = goalContinuation(store, SESSION, turn({ ask: `${GOAL_CONTINUE_PREFIX} "x"`, usedTools: false, answer: "all done\nGOAL_MET" }), () => 0);
+		expect(next && "continue" in next && next.continue.startsWith(GOAL_VERIFY_PREFIX)).toBe(true);
+		expect(store.load()?.active).toBe(true);
+	});
+
 	it("stops when a continuation turn makes no tool call, so it cannot spin", () => {
 		const store = setup();
 		const next = goalContinuation(store, SESSION, turn({ ask: `${GOAL_CONTINUE_PREFIX} "x"`, usedTools: false }), () => 0);
@@ -105,48 +159,48 @@ describe("goal continuation on a settled turn", () => {
 
 describe("goal continuation through activate()", () => {
 	it("a settled turn with a running goal sends the next turn; Escape does not", async () => {
-		const cwd = mkdtempSync(join(tmpdir(), "leanpi-goal-wire-"));
-		const env = { HOME: cwd, PATH: "", XDG_CONFIG_HOME: join(cwd, ".config") };
-		writeFileSync(join(cwd, "leanpi.config.yaml"), "backends:\n  local: { type: native, baseUrl: https://example.test }\nmodels:\n  quick: { backend: local, model: cheap }\nlsp: { mode: off }\njev: { mode: disabled }\n");
-		const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
-		const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
-		const sent: string[] = [];
-		const pi = {
-			on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) => handlers.set(event, handler),
-			registerTool: () => {},
-			registerCommand: (name: string, definition: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, definition),
-			registerProvider: () => {},
-			setModel: async () => true,
-			setThinkingLevel: () => {},
-			setSessionName: () => {},
-			getSessionName: () => undefined,
-			appendEntry: () => {},
-			sendUserMessage: (text: string) => sent.push(text),
-		};
-		const ctx = {
-			hasUI: true,
-			cwd,
-			isIdle: () => true,
-			sessionManager: { getSessionId: () => "pi-session", getEntries: () => [], getBranch: () => [] },
-			getContextUsage: () => ({ tokens: 1, contextWindow: 200_000, percent: 1 }),
-			modelRegistry: { find: () => undefined },
-			ui: { notify: () => {}, setStatus: () => {}, setWidget: () => {}, input: async () => undefined },
-		};
-		const say = (role: "user" | "assistant", text: string) => ({ role, content: [{ type: "text", text }], stopReason: "stop", timestamp: Date.now() });
+		const h = harness("leanpi-goal-wire-");
+		await h.commands.get("goal")!.handler("finish PRD-828", h.ctx);
+		expect(h.sent).toEqual(["finish PRD-828"]);
+
+		await h.handlers.get("agent_end")?.({ messages: [say("user", "finish PRD-828"), say("assistant", "Phase 1 done.")] }, h.ctx);
+		await h.handlers.get("agent_settled")?.({ aborted: false }, h.ctx);
+		expect(h.sent).toHaveLength(2);
+		expect(h.sent[1]).toContain(GOAL_CONTINUE_PREFIX);
+
+		await h.handlers.get("agent_end")?.({ messages: [say("user", "x"), say("assistant", "half")] }, h.ctx);
+		await h.handlers.get("agent_settled")?.({ aborted: true }, h.ctx);
+		expect(h.sent).toHaveLength(2);
 		clearLanes();
-		activate(pi as never, { cwd, config: loadConfig(cwd, {}, env), env });
+	});
 
-		await commands.get("goal")!.handler("finish PRD-828", ctx);
-		expect(sent).toEqual(["finish PRD-828"]);
+	it("AC-4: the continuation prompt carries Pi's context level, and no number when Pi has none", async () => {
+		const h = harness("leanpi-goal-context-");
+		await h.commands.get("goal")!.handler("finish PRD-828", h.ctx);
 
-		await handlers.get("agent_end")?.({ messages: [say("user", "finish PRD-828"), say("assistant", "Phase 1 done.")] }, ctx);
-		await handlers.get("agent_settled")?.({ aborted: false }, ctx);
-		expect(sent).toHaveLength(2);
-		expect(sent[1]).toContain(GOAL_CONTINUE_PREFIX);
+		h.usage.percent = 41;
+		await h.handlers.get("agent_end")?.({ messages: [say("user", "x"), say("assistant", "Phase 1 done.")] }, h.ctx);
+		await h.handlers.get("agent_settled")?.({ aborted: false }, h.ctx);
+		expect(h.sent[1]).toContain("Context: 41% of the window is in use");
 
-		await handlers.get("agent_end")?.({ messages: [say("user", "x"), say("assistant", "half")] }, ctx);
-		await handlers.get("agent_settled")?.({ aborted: true }, ctx);
-		expect(sent).toHaveLength(2);
+		h.usage.percent = null;
+		await h.handlers.get("agent_end")?.({ messages: [say("user", "x"), say("assistant", "Phase 2 done.")] }, h.ctx);
+		await h.handlers.get("agent_settled")?.({ aborted: false }, h.ctx);
+		expect(h.sent[2]).not.toMatch(/Context: \d/);
+		expect(h.sent[2]).toContain("LeanPi compacts it automatically");
+		clearLanes();
+	});
+
+	it("AC-5: session_start says when an earlier session's goal is not running here", async () => {
+		const earlier = harness("leanpi-goal-earlier-");
+		createGoalStore(earlier.cwd).save(newGoalState("finish PRD-828", { max_turns: 0, max_cost: 0 }, "2026-11-14T23:57:10.000Z", "an-earlier-session"));
+		await earlier.handlers.get("session_start")?.({ reason: "startup" }, earlier.ctx);
+		expect(earlier.notifies.some((text) => text.includes("a goal from an earlier session is not running here"))).toBe(true);
+
+		const mine = harness("leanpi-goal-mine-");
+		await mine.commands.get("goal")!.handler("finish PRD-828", mine.ctx);
+		await mine.handlers.get("session_start")?.({ reason: "startup" }, mine.ctx);
+		expect(mine.notifies.some((text) => text.includes("a goal from an earlier session is not running here"))).toBe(false);
 		clearLanes();
 	});
 });
