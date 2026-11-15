@@ -282,6 +282,8 @@ describe("what Pi's own loop can run", () => {
 		// endpoint answers at all travel with it.
 		expect(written).toContain("thinkingFormat: deepseek");
 		expect(written).toMatch(/x-opencode-session: [0-9a-f-]{36}/);
+		// The compaction ceiling, not the model's 1M window (owner, 2026-11-14).
+		expect(written).toContain("contextWindow: 400000");
 		expect(written).not.toContain("vendor: opencode\n");
 
 		const config = loadConfig(cwd, {}, env);
