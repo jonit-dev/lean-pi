@@ -449,7 +449,11 @@ function bundledEntry(pin: string): { entry: string; source: string } {
 	} catch (error) {
 		throw new Error(`LeanPi's pinned ${SUBAGENTS_PACKAGE_NAME} dependency is not installed: ${error instanceof Error ? error.message : String(error)}`);
 	}
-	const manifest = readManifest(dirname(path));
+	// The entry is not always at the package root (0.88 resolves to `bundle/index.js`): the manifest is the
+	// nearest one above it.
+	let root = dirname(path);
+	while (readManifest(root) === undefined && dirname(root) !== root) root = dirname(root);
+	const manifest = readManifest(root);
 	if (manifest?.name !== SUBAGENTS_PACKAGE_NAME) throw new Error(`${path} is not the ${SUBAGENTS_PACKAGE_NAME} package`);
 	if (manifest.version !== pin) throw new Error(`installed ${SUBAGENTS_PACKAGE_NAME} is v${manifest.version}, LeanPi pins v${pin}; reinstall dependencies`);
 	return { entry: path, source: `bundled dependency v${pin}` };
