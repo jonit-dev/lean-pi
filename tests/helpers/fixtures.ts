@@ -1,14 +1,26 @@
 /** Fixture repositories, config files and session booting for the PRD-001 suite. */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { createLeanPiSession, type CreateLeanPiSessionOptions, type CredentialEnv, type LeanPiSession } from "../../src/index.js";
 
 export function tempDir(prefix = "leanpi-"): string {
 	return mkdtempSync(join(tmpdir(), prefix));
+}
+
+/**
+ * The installed `pi-subagents` package root. A configured package source is a
+ * directory holding the manifest, which is not always the entry's directory:
+ * 0.88 resolves the entry to `bundle/index.js`.
+ */
+export function piSubagentsRoot(): string {
+	let root = dirname(createRequire(import.meta.url).resolve("pi-subagents"));
+	while (!existsSync(join(root, "package.json")) && dirname(root) !== root) root = dirname(root);
+	return root;
 }
 
 /** A backend entry pointing at a stub server, as `leanpi.config.yaml` would carry it. */

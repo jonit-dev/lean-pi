@@ -14,10 +14,12 @@ import { dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { prepareCliSubagents, prepareSubagents, reviewedSubagentsVersion, subagentConfigPath } from "../../src/subagents/index.js";
-import { isolateAgentDir, tempDir } from "../helpers/fixtures.js";
+import { isolateAgentDir, piSubagentsRoot, tempDir } from "../helpers/fixtures.js";
 
 const require = createRequire(import.meta.url);
-const INSTALLED = dirname(require.resolve("pi-subagents"));
+// A configured source is the package root; the entry inside it is 0.88's `bundle/index.js`.
+const INSTALLED = piSubagentsRoot();
+const ENTRY = require.resolve("pi-subagents");
 const PIN = reviewedSubagentsVersion();
 
 let restoreAgentDir: (() => void) | undefined;
@@ -54,13 +56,13 @@ describe("Pi-native pi-subagents selection (PRD-041)", () => {
 		const selection = await prepareCliSubagents(tempDir("leanpi-repo-"));
 		expect(selection.origin).toBe("configured");
 		expect(selection.version).toBe(PIN);
-		expect(selection.entry).toBe(join(INSTALLED, "index.js"));
+		expect(selection.entry).toBe(ENTRY);
 		expect(existsSync(selection.entry)).toBe(true);
 
 		// Same manager, same cwd: the path LeanPi picked is the path Pi exposes.
 		const manager = new DefaultPackageManager({ cwd: process.cwd(), agentDir, settingsManager: SettingsManager.create(process.cwd(), agentDir) });
 		const resolved = await manager.resolve(async () => "skip");
-		const upstream = resolved.extensions.filter((resource) => resource.path.endsWith(join("pi-subagents", "index.js")));
+		const upstream = resolved.extensions.filter((resource) => resource.path === ENTRY);
 		expect(upstream.map((resource) => resource.path)).toEqual([selection.entry]);
 	});
 
@@ -79,7 +81,7 @@ describe("Pi-native pi-subagents selection (PRD-041)", () => {
 		const manager = new DefaultPackageManager({ cwd: process.cwd(), agentDir, settingsManager: SettingsManager.create(process.cwd(), agentDir) });
 		const resolved = await manager.resolve(async () => "skip");
 		const paths = resolved.extensions.map((resource) => resource.path);
-		expect(paths).toContain(join(INSTALLED, "index.js"));
+		expect(paths).toContain(ENTRY);
 		expect(paths).toContain(join(other, "index.js"));
 	});
 
@@ -93,7 +95,7 @@ describe("Pi-native pi-subagents selection (PRD-041)", () => {
 		const old = fakePackage("pi-subagents", "0.60.0");
 		globalDirWith([{ source: old, extensions: [] }, INSTALLED]);
 		const selection = await prepareCliSubagents(tempDir("leanpi-repo-"));
-		expect(selection).toMatchObject({ origin: "configured", version: PIN, entry: join(INSTALLED, "index.js") });
+		expect(selection).toMatchObject({ origin: "configured", version: PIN, entry: ENTRY });
 	});
 
 	it("still rejects two enabled copies", async () => {
@@ -237,7 +239,7 @@ describe("Pi-native pi-subagents selection (PRD-041)", () => {
 		const cwd = tempDir("leanpi-repo-");
 		const settingsManager = SettingsManager.inMemory({ packages: [INSTALLED] });
 		const selection = await prepareSubagents({ cwd, agentDir, settingsManager });
-		expect(selection.entry).toBe(join(INSTALLED, "index.js"));
+		expect(selection.entry).toBe(ENTRY);
 		expect(existsSync(join(agentDir, "settings.json"))).toBe(false);
 	});
 });

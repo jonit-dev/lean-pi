@@ -10,14 +10,14 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createAgentSessionFromServices, createAgentSessionServices, SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import cliEntry from "../../src/leanpi.js";
 import { launchPlan } from "../../src/cli/launch.js";
 import { BASELINE_TOOL_NAMES } from "../../src/index.js";
 import { prepareCliSubagents, SUBAGENT_PARENT_TOOL_NAMES, SUBAGENTS_DEFAULT_CONCURRENCY_LIMIT, subagentConfigPath } from "../../src/subagents/index.js";
-import { fixtureRepo, isolateAgentDir, nativeBackend, writeConfig } from "../helpers/fixtures.js";
+import { fixtureRepo, isolateAgentDir, nativeBackend, piSubagentsRoot, writeConfig } from "../helpers/fixtures.js";
 import { startStubBackend, type StubBackend } from "../helpers/stub-backend.js";
 
 describe("the real launcher entry registers pi-subagents (AC-1, AC-10)", () => {
@@ -103,12 +103,12 @@ describe("the real launcher entry registers pi-subagents (AC-1, AC-10)", () => {
 	it("appends the selected raw path once, never a source spec", async () => {
 		// A configured global copy: the preflight must yield that exact installed
 		// path, and the argv must carry that path rather than `npm:pi-subagents`.
-		const installed = dirname(createRequire(import.meta.url).resolve("pi-subagents"));
+		const installed = piSubagentsRoot();
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [installed] }));
 		try {
 			const selection = await prepareCliSubagents(cwd);
 			expect(selection.origin).toBe("configured");
-			expect(selection.entry).toBe(join(installed, "index.js"));
+			expect(selection.entry).toBe(createRequire(import.meta.url).resolve("pi-subagents"));
 			const plan = launchPlan([], undefined, undefined, "compact", true, selection.entry);
 			const appended = plan.args.filter((argument) => argument === selection.entry);
 			expect(appended).toEqual([selection.entry]);

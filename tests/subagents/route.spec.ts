@@ -61,7 +61,7 @@ describe("subagent model routing (PRD-049)", () => {
 		const { fire, notify } = setup();
 		expect((await fire({ agent: "worker", task: "rename x", model: "other/m:high" })).model).toBe("other/m:high");
 		expect("model" in (await fire({ agent: "worker", task: "rename x", async: true }))).toBe(false);
-		expect("model" in (await fire({ workflowScript: "return 1" }))).toBe(false);
+		expect("model" in (await fire({ workflow: true }))).toBe(false);
 		setRoutePins({ model: { backend: "local", model: "m-balanced", type: "native" } });
 		expect("model" in (await fire({ agent: "worker", task: "rename x" }))).toBe(false);
 		expect(notify).not.toHaveBeenCalled();

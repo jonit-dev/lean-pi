@@ -27,7 +27,13 @@ export interface StubUsage {
 	reasoning_tokens?: number;
 }
 
-export type StubStep = { text: string; usage?: StubUsage } | { toolCalls: StubToolCall[]; usage?: StubUsage } | { status: number; body?: string };
+/**
+ * One response. `text` and `toolCalls` may arrive together: a `workflow: true`
+ * call needs its ```js workflow block in the same assistant message.
+ */
+export type StubStep =
+	| { text?: string; toolCalls?: StubToolCall[]; usage?: StubUsage }
+	| { status: number; body?: string };
 
 function usageLine(model: string, usage: StubUsage): string {
 	const payload = {
@@ -128,10 +134,10 @@ export async function startStubBackend(steps: StubStep[] = [{ text: "ok" }], opt
 
 				const model = String(body.model ?? "stub");
 				res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-				if ("text" in step) {
+				if ("text" in step && step.text !== undefined) {
 					res.write(sseLine(model, { role: "assistant", content: step.text }, null));
-					res.write(sseLine(model, {}, "stop"));
-				} else {
+				}
+				if ("toolCalls" in step && step.toolCalls !== undefined && step.toolCalls.length > 0) {
 					res.write(
 						sseLine(
 							model,
@@ -149,6 +155,8 @@ export async function startStubBackend(steps: StubStep[] = [{ text: "ok" }], opt
 						),
 					);
 					res.write(sseLine(model, {}, "tool_calls"));
+				} else {
+					res.write(sseLine(model, {}, "stop"));
 				}
 				// Usage arrives on its own final chunk (OpenAI `include_usage`), after
 				// the content and before `[DONE]`.

@@ -12,6 +12,7 @@
  * by path, resolved through the installed package: npm's hoisted layout and
  * pnpm's symlink both work the way Node resolves a bare specifier.
  */
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -39,8 +40,19 @@ type DiscoveryLoader = () => Promise<AgentDiscovery | undefined>;
 let loader: DiscoveryLoader = loadPiSubagentsAgents;
 let discovery: Promise<AgentDiscovery | undefined> | undefined;
 
+/**
+ * The package root of a resolved entry: the nearest manifest above it. 0.88
+ * resolves to `bundle/index.js`, so the entry is no longer one level below the
+ * root and a fixed `..` would land inside the bundle.
+ */
+function resolvedPackageRoot(entry: string): string {
+	let root = dirname(entry);
+	while (!existsSync(join(root, "package.json")) && dirname(root) !== root) root = dirname(root);
+	return root;
+}
+
 function loadPiSubagentsAgents(): Promise<AgentDiscovery | undefined> {
-	discovery ??= import(pathToFileURL(join(dirname(createRequire(import.meta.url).resolve("pi-subagents")), "src/agents/agents.js")).href)
+	discovery ??= import(pathToFileURL(join(resolvedPackageRoot(createRequire(import.meta.url).resolve("pi-subagents")), "src/agents/agents.js")).href)
 		.then((module) => module as AgentDiscovery)
 		.catch((error: unknown) => {
 			// A failed import is not an answer: drop it so the next call retries.

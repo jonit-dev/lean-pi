@@ -195,16 +195,16 @@ export function setLimit(value: number | "reset", agentDir: string = getAgentDir
 /**
  * Clamp a model-issued workflow override down to the operator max.
  *
- * Upstream accepts a top-level `globalConcurrencyLimit` only on
- * `workflowScript`/`workflowScriptPath`; a plain `{agent, task}` call rejects
- * the field, so the handler never injects it there. A lower explicit value is
- * left alone — the operator max is a ceiling, not a floor.
+ * Upstream accepts a top-level `globalConcurrencyLimit` only on a workflow call
+ * (`workflow: true`, a script path, or a named resource); a plain `{agent, task}`
+ * call rejects the field, so the handler never injects it there. A lower explicit
+ * value is left alone — the operator max is a ceiling, not a floor.
  */
 export function clampSubagentOverride(pi: Pick<ExtensionAPI, "on">, max: number): void {
 	pi.on("tool_call", (event) => {
 		if (event.toolName !== "subagent") return;
 		const input = event.input as Record<string, unknown>;
-		if (input.workflowScript === undefined && input.workflowScriptPath === undefined) return;
+		if (input.workflow === undefined) return;
 		const requested = input[SUBAGENTS_LIMIT_KEY];
 		if (typeof requested === "number" && requested > max) input[SUBAGENTS_LIMIT_KEY] = max;
 	});

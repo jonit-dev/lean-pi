@@ -236,13 +236,13 @@ describe("clampSubagentOverride (AC-5)", () => {
 		const map = handlers();
 		clampSubagentOverride(fakePi(map) as never, 3);
 
-		const high = fire(map, { workflowScript: "return 1", globalConcurrencyLimit: 99 });
+		const high = fire(map, { workflow: true, globalConcurrencyLimit: 99 });
 		expect(high.globalConcurrencyLimit).toBe(3);
 
-		const low = fire(map, { workflowScriptPath: "wf.js", globalConcurrencyLimit: 2 });
+		const low = fire(map, { workflow: "./wf.js", globalConcurrencyLimit: 2 });
 		expect(low.globalConcurrencyLimit).toBe(2);
 
-		const absent = fire(map, { workflowScript: "return 1" });
+		const absent = fire(map, { workflow: true });
 		expect("globalConcurrencyLimit" in absent).toBe(false);
 
 		const plain = fire(map, { agent: "scout", task: "look" });

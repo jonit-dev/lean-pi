@@ -128,7 +128,10 @@ describe("the public runTurn keeps the delegation tools active (AC-2)", () => {
 				}
 				parentCalls += 1;
 				if (parentCalls === 1) {
-					return { toolCalls: [{ id: "call_sub", name: "subagent", args: { async: false, workflowScript: workflowScript(2) } }] };
+					return {
+						text: `Running the fan-out.\n\n\`\`\`js workflow\n${workflowScript(2)}\`\`\`\n`,
+						toolCalls: [{ id: "call_sub", name: "subagent", args: { async: false, workflow: true } }],
+					};
 				}
 				return { text: "parent done" };
 			},

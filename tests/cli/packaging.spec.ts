@@ -92,7 +92,7 @@ describe("the published package", () => {
 				dependencies?: Record<string, string>;
 			};
 			expect(manifest.bin?.leanpi).toBe("bin/leanpi.js");
-			expect(manifest.dependencies?.["pi-subagents"]).toBe("0.70.1");
+			expect(manifest.dependencies?.["pi-subagents"]).toBe("0.88.1");
 			const shipped = (await import(/* @vite-ignore */ pathToFileURL(join(pkg, "dist", "index.js")).href)) as {
 				default?: unknown;
 				createLeanPiSession?: (options: { cwd: string; agentDir: string }) => Promise<LeanPiSession>;

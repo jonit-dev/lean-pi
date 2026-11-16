@@ -18,15 +18,12 @@
  * answer it with its own child provider request.
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createLeanPiSession, type LeanPiSession } from "../../src/index.js";
 import { subagentConfigPath, SUBAGENTS_DEFAULT_CONCURRENCY_LIMIT } from "../../src/subagents/index.js";
-import { fixtureRepo, headlessUIContext, isolateAgentDir, nativeBackend, toolNamesOf, writeConfig } from "../helpers/fixtures.js";
+import { fixtureRepo, headlessUIContext, isolateAgentDir, nativeBackend, piSubagentsRoot, toolNamesOf, writeConfig } from "../helpers/fixtures.js";
 import { startStubBackend, type StubBackend, type StubStep } from "../helpers/stub-backend.js";
-
-const require = createRequire(import.meta.url);
 
 const CHILD_TOOLS = new Set(["bash", "grep", "find", "ls", "glob", "contact_supervisor"]);
 const SLASH_RESULT_TYPE = "subagent-slash-result";
@@ -70,7 +67,7 @@ describe("a configured pi-subagents and LeanPi's selection load one copy (AC-1, 
 		// Configure the real installed package globally, exactly as `pi install`
 		// would: a local package source in the agent dir's settings. Beside it, an
 		// unrelated global extension whose command must stay callable.
-		const installed = dirname(require.resolve("pi-subagents"));
+		const installed = piSubagentsRoot();
 		const ping = join(agentDir, "fixture-ping.ts");
 		writeFileSync(ping, 'export default function (pi) {\n\tpi.registerCommand("fixture-ping", { description: "unrelated fixture command", handler: async (args, ctx) => ctx.ui.notify(`fixture-ping ${args}`, "info") });\n}\n');
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [installed], extensions: [ping] }, null, 2));

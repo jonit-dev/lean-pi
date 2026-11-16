@@ -91,9 +91,14 @@ async function delegate(options: DelegationOptions = {}): Promise<DelegationResu
 			}
 			parentCalls += 1;
 			if (parentCalls === 1) {
-				const args: Record<string, unknown> = { async: false, workflowScript: workflowScript(fanOut) };
+				// 0.74 removed `workflowScript`: the script is a ```js workflow block in
+				// the same assistant message as a `workflow: true` call.
+				const args: Record<string, unknown> = { async: false, workflow: true };
 				if (options.overrideLimit !== undefined) args.globalConcurrencyLimit = options.overrideLimit;
-				return { toolCalls: [{ id: "call_sub", name: "subagent", args }] };
+				return {
+					text: `Running the fan-out.\n\n\`\`\`js workflow\n${workflowScript(fanOut)}\`\`\`\n`,
+					toolCalls: [{ id: "call_sub", name: "subagent", args }],
+				};
 			}
 			return { text: "parent done" };
 		},
