@@ -14,6 +14,7 @@ import { dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { prepareCliSubagents, prepareSubagents, reviewedSubagentsVersion, subagentConfigPath } from "../../src/subagents/index.js";
+import { packageRootForPath } from "../../src/subagents/package-root.js";
 import { isolateAgentDir, piSubagentsRoot, tempDir } from "../helpers/fixtures.js";
 
 const require = createRequire(import.meta.url);
@@ -28,6 +29,17 @@ afterEach(() => {
 	restoreAgentDir?.();
 	restoreAgentDir = undefined;
 });
+
+/** The package a resolved resource belongs to, read from the manifest above its entry. */
+function packageNameOf(resource: { path: string; metadata?: { origin?: string; baseDir?: string } }): string | undefined {
+	const root = packageRootForPath(resource.path, resource.metadata ?? {});
+	if (root === undefined) return undefined;
+	try {
+		return (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name?: string }).name;
+	} catch {
+		return undefined;
+	}
+}
 
 function globalDirWith(packages: unknown[]): string {
 	const agentDir = tempDir("leanpi-agent-");
@@ -62,7 +74,7 @@ describe("Pi-native pi-subagents selection (PRD-041)", () => {
 		// Same manager, same cwd: the path LeanPi picked is the path Pi exposes.
 		const manager = new DefaultPackageManager({ cwd: process.cwd(), agentDir, settingsManager: SettingsManager.create(process.cwd(), agentDir) });
 		const resolved = await manager.resolve(async () => "skip");
-		const upstream = resolved.extensions.filter((resource) => resource.path === ENTRY);
+		const upstream = resolved.extensions.filter((resource) => packageNameOf(resource) === "pi-subagents");
 		expect(upstream.map((resource) => resource.path)).toEqual([selection.entry]);
 	});
 

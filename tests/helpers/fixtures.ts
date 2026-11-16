@@ -1,12 +1,13 @@
 /** Fixture repositories, config files and session booting for the PRD-001 suite. */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { createLeanPiSession, type CreateLeanPiSessionOptions, type CredentialEnv, type LeanPiSession } from "../../src/index.js";
+import { packageRootForPath } from "../../src/subagents/package-root.js";
 
 export function tempDir(prefix = "leanpi-"): string {
 	return mkdtempSync(join(tmpdir(), prefix));
@@ -18,8 +19,8 @@ export function tempDir(prefix = "leanpi-"): string {
  * 0.88 resolves the entry to `bundle/index.js`.
  */
 export function piSubagentsRoot(): string {
-	let root = dirname(createRequire(import.meta.url).resolve("pi-subagents"));
-	while (!existsSync(join(root, "package.json")) && dirname(root) !== root) root = dirname(root);
+	const root = packageRootForPath(createRequire(import.meta.url).resolve("pi-subagents"), {});
+	if (root === undefined) throw new Error("the installed pi-subagents has no package manifest");
 	return root;
 }
 

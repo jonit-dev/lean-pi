@@ -21,6 +21,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type * as Pi from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ResolvedResource } from "@earendil-works/pi-coding-agent";
 import { dependencyDir } from "../cli/launch.js";
+import { packageRootForPath } from "./package-root.js";
 
 // The three SDK modules this file uses, not the SDK's index: the launcher imports
 // this file before the banner, and the index (every provider, tool and TUI
@@ -195,16 +196,18 @@ export function setLimit(value: number | "reset", agentDir: string = getAgentDir
 /**
  * Clamp a model-issued workflow override down to the operator max.
  *
- * Upstream accepts a top-level `globalConcurrencyLimit` only on a workflow call
- * (`workflow: true`, a script path, or a named resource); a plain `{agent, task}`
- * call rejects the field, so the handler never injects it there. A lower explicit
+ * Upstream accepts a top-level `globalConcurrencyLimit` only on a raw-script workflow call:
+ * `workflow: true`, a script path, or `options.script` (the carrier its own error text tells a
+ * model to switch to when a host drops the reply block). A plain `{agent, task}` call or a named
+ * workflow resource rejects the field, so the handler never injects it there. A lower explicit
  * value is left alone — the operator max is a ceiling, not a floor.
  */
 export function clampSubagentOverride(pi: Pick<ExtensionAPI, "on">, max: number): void {
 	pi.on("tool_call", (event) => {
 		if (event.toolName !== "subagent") return;
 		const input = event.input as Record<string, unknown>;
-		if (input.workflow === undefined) return;
+		const script = (input.options as { script?: unknown } | undefined)?.script;
+		if (input.workflow === undefined && typeof script !== "string") return;
 		const requested = input[SUBAGENTS_LIMIT_KEY];
 		if (typeof requested === "number" && requested > max) input[SUBAGENTS_LIMIT_KEY] = max;
 	});
@@ -300,18 +303,6 @@ function readManifest(root: string): PiManifest | undefined {
 		return JSON.parse(readFileSync(path, "utf8")) as PiManifest;
 	} catch {
 		return undefined;
-	}
-}
-
-/** The package root a resolved resource belongs to, ascending to the nearest manifest for a plain local file. */
-function packageRootForPath(resourcePath: string, metadata: { origin?: string; baseDir?: string }): string | undefined {
-	if (metadata.origin === "package" && metadata.baseDir) return metadata.baseDir;
-	let dir = dirname(resourcePath);
-	for (;;) {
-		if (existsSync(join(dir, "package.json"))) return dir;
-		const parent = dirname(dir);
-		if (parent === dir) return undefined;
-		dir = parent;
 	}
 }
 
@@ -451,9 +442,8 @@ function bundledEntry(pin: string): { entry: string; source: string } {
 	}
 	// The entry is not always at the package root (0.88 resolves to `bundle/index.js`): the manifest is the
 	// nearest one above it.
-	let root = dirname(path);
-	while (readManifest(root) === undefined && dirname(root) !== root) root = dirname(root);
-	const manifest = readManifest(root);
+	const root = packageRootForPath(path, {});
+	const manifest = root === undefined ? undefined : readManifest(root);
 	if (manifest?.name !== SUBAGENTS_PACKAGE_NAME) throw new Error(`${path} is not the ${SUBAGENTS_PACKAGE_NAME} package`);
 	if (manifest.version !== pin) throw new Error(`installed ${SUBAGENTS_PACKAGE_NAME} is v${manifest.version}, LeanPi pins v${pin}; reinstall dependencies`);
 	return { entry: path, source: `bundled dependency v${pin}` };

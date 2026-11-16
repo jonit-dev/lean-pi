@@ -245,6 +245,11 @@ describe("clampSubagentOverride (AC-5)", () => {
 		const absent = fire(map, { workflow: true });
 		expect("globalConcurrencyLimit" in absent).toBe(false);
 
+		// The carrier upstream's own error text tells a model to switch to when a host drops the
+		// reply block: it is still a raw-script workflow and still clamps.
+		const carrier = fire(map, { options: { script: "return 1" }, globalConcurrencyLimit: 99 });
+		expect(carrier.globalConcurrencyLimit).toBe(3);
+
 		const plain = fire(map, { agent: "scout", task: "look" });
 		expect("globalConcurrencyLimit" in plain).toBe(false);
 
