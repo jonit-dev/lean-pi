@@ -255,6 +255,17 @@ describe("clampSubagentOverride (AC-5)", () => {
 		const bag = fire(map, { workflow: true, options: { globalConcurrencyLimit: 99 } });
 		expect((bag.options as Record<string, unknown>).globalConcurrencyLimit).toBe(3);
 
+		// A model that follows upstream's SUMMARY_NOTE often keeps `workflow: true` while adding
+		// options.script. Upstream rejects both, so the handler drops the redundant workflow and the
+		// script's source still runs (and still clamps inside the bag).
+		const both = fire(map, { options: { script: "return 1", globalConcurrencyLimit: 99 }, workflow: true });
+		expect("workflow" in both).toBe(false);
+		expect((both.options as Record<string, unknown>).globalConcurrencyLimit).toBe(3);
+		expect((both.options as Record<string, unknown>).script).toBe("return 1");
+
+		const bothPath = fire(map, { options: { script: "return 2" }, workflow: "./wf.js" });
+		expect("workflow" in bothPath).toBe(false);
+
 		const plain = fire(map, { agent: "scout", task: "look" });
 		expect("globalConcurrencyLimit" in plain).toBe(false);
 

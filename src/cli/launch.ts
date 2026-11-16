@@ -12,7 +12,7 @@
  */
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { SAFETY_LEVELS, isSafetyLevel, type SafetyLevel } from "../permissions/rules.js";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { isThinkingLevel, type JevProvider } from "../core/types.js";
@@ -230,6 +230,41 @@ export function usageAdapterExtension(root: string = packageRoot()): string {
 /** This package's root, from the module's own location (`dist/cli/launch.js`). */
 export function packageRoot(fromUrl: string = import.meta.url): string {
 	return resolve(dirname(fileURLToPath(fromUrl)), "..", "..");
+}
+
+/**
+ * Remember project trust where Pi reads it.
+ *
+ * `leanpi trust` grants LeanPi's own trust (the surface hash in `permissions.json`), but Pi keeps a
+ * second, independent record in `<agentDir>/trust.json`. A `--print` run cannot ask for a decision:
+ * with no record, and project resources that require trust (`.agents/skills`, `.pi/settings.json`,
+ * …), Pi resolves the project as untrusted and drops every project resource — including the
+ * `.pi/agents/*.md` a host just wrote, which is why a fan-out answered `Unknown agent 'world'`.
+ *
+ * `false` means the decision could not be written (no trust store, unreadable or unwritable file); the
+ * caller warns and keeps its own grant. `leanpi trust` refuses a surface it does not accept, so that
+ * path also records `false`: a record that outlived its grant would load project settings Pi's own
+ * gate exists to stop.
+ */
+export async function rememberPiProjectTrust(
+	root: string,
+	agentDir?: string,
+	decision: boolean = true,
+): Promise<boolean> {
+	try {
+		const dist = dependencyDir(join("@earendil-works", "pi-coding-agent", "dist"), packageRoot());
+		if (dist === undefined) return false;
+		const load = (path: string): Promise<Record<string, unknown>> =>
+			import(pathToFileURL(join(dist, path)).href) as Promise<Record<string, unknown>>;
+		const [config, trust] = await Promise.all([load("config.js"), load("core/trust-manager.js")]);
+		const Store = trust.ProjectTrustStore as (new (dir: string) => { set(cwd: string, decision: boolean): void }) | undefined;
+		if (Store === undefined) return false;
+		const dir = agentDir ?? (config.getAgentDir as () => string)();
+		new Store(dir).set(resolve(root), decision);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 /**

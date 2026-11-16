@@ -6,7 +6,7 @@
  * knowing it, and without a globally installed `pi`.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import attach, { PACKAGE_ROOT } from "../../src/index.js";
@@ -14,9 +14,37 @@ import { loadConfig } from "../../src/core/config.js";
 import { compactUiAttached } from "../../src/core/tools.js";
 import { backgroundTasksAdapter, type BackgroundPi } from "../../src/cli/background.js";
 import { contextViewAdapter } from "../../src/cli/context-view.js";
-import { bundledExtensions, backgroundTasksExtension, foldCacheExtension, isInformational, launchEnv, launchPlan, packageRoot, parseLeanPiFlags, resolvePiCli, shouldCheckForUpdate, sourceCheckout, spinnerExtension, subagentCardExtension, webSearchEnv } from "../../src/cli/launch.js";
+import { bundledExtensions, backgroundTasksExtension, foldCacheExtension, isInformational, launchEnv, launchPlan, packageRoot, parseLeanPiFlags, rememberPiProjectTrust, resolvePiCli, shouldCheckForUpdate, sourceCheckout, spinnerExtension, subagentCardExtension, webSearchEnv } from "../../src/cli/launch.js";
 import { bootSession, fixtureRepo, nativeBackend, tempDir, writeConfig } from "../helpers/fixtures.js";
 import { startStubBackend } from "../helpers/stub-backend.js";
+
+describe("the leanpi trust command", () => {
+	it("writes pi's project trust record, so a --print run resolves the project as trusted", async () => {
+		const agentDir = tempDir("leanpi-agentdir-");
+		const game = tempDir("leanpi-game-");
+		mkdirSync(join(game, ".agents", "skills", "k"), { recursive: true });
+		writeFileSync(join(game, ".agents", "skills", "k", "SKILL.md"), "x");
+		expect(await rememberPiProjectTrust(game, agentDir)).toBe(true);
+		// Pi's own read path, not the JSON: a nested cwd resolves through its ancestor walk.
+		const { ProjectTrustStore } = (await import(
+			join(PACKAGE_ROOT, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "core", "trust-manager.js")
+		)) as { ProjectTrustStore: new (dir: string) => { get(cwd: string): boolean | null } };
+		const store = new ProjectTrustStore(agentDir);
+		expect(store.get(game)).toBe(true);
+		expect(store.get(join(game, "src", "deep"))).toBe(true);
+	});
+
+	it("reports false instead of throwing on a corrupt trust store, and records a refusal", async () => {
+		const agentDir = tempDir("leanpi-agentdir-");
+		const game = tempDir("leanpi-game-");
+		writeFileSync(join(agentDir, "trust.json"), "not json");
+		expect(await rememberPiProjectTrust(game, agentDir)).toBe(false);
+
+		writeFileSync(join(agentDir, "trust.json"), "{}");
+		expect(await rememberPiProjectTrust(game, agentDir, false)).toBe(true);
+		expect(JSON.parse(readFileSync(join(agentDir, "trust.json"), "utf8"))[realpathSync(game)]).toBe(false);
+	});
+});
 
 describe("the leanpi launcher", () => {
 	it("runs Pi's own CLI with this package's extension in front of the user's argv", () => {

@@ -203,12 +203,18 @@ export function setLimit(value: number | "reset", agentDir: string = getAgentDir
  * `options` into the same params, so the limit rides at the top level or inside `options`: clamp
  * both, or the operator ceiling is bypassable one field over. A lower explicit value is left
  * alone — the operator max is a ceiling, not a floor.
+ *
+ * Upstream's fallback carrier — `options.script`, which its own error text tells a model to pass
+ * instead of `workflow: true` when a host drops the reply block — rejects a call that still carries
+ * `workflow`. Models often keep both when they follow that instruction, so drop the redundant
+ * `workflow` and let the script run; the script source is the one the model just wrote.
  */
 export function clampSubagentOverride(pi: Pick<ExtensionAPI, "on">, max: number): void {
 	pi.on("tool_call", (event) => {
 		if (event.toolName !== "subagent") return;
 		const input = event.input as Record<string, unknown>;
 		const options = input.options as Record<string, unknown> | undefined;
+		if (typeof options?.script === "string" && options.script.trim() !== "" && input.workflow !== undefined) delete input.workflow;
 		if (input.workflow === undefined && typeof options?.script !== "string") return;
 		for (const target of [input, options]) {
 			const requested = target?.[SUBAGENTS_LIMIT_KEY];

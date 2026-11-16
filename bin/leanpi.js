@@ -21,7 +21,7 @@ if (major < 22 || (major === 22 && minor < 19)) {
 import { autoConfigure, jevClientFor, jevWarning, requireJev, sessionModelFor, startupBanner } from "../dist/cli/bootstrap.js";
 import { runOnboarding, shouldOnboard } from "../dist/cli/onboarding.js";
 import { loadConfig } from "../dist/core/config.js";
-import { isInformational, launchEnv, launchPlan, parseLeanPiFlags, shouldCheckForUpdate } from "../dist/cli/launch.js";
+import { isInformational, launchEnv, launchPlan, parseLeanPiFlags, rememberPiProjectTrust, shouldCheckForUpdate } from "../dist/cli/launch.js";
 import { defaultCachePath, refreshLatest, updateNotice } from "../dist/cli/update-check.js";
 import { LEANPI_VERSION } from "../dist/core/package-info.js";
 import { ensureGitIgnored } from "../dist/runtime/ignore.js";
@@ -63,8 +63,22 @@ if (flags.rest[0] === "trust") {
 	} catch {}
 	const granted = grantTrust(root, process.env, declared);
 	if (!granted.trusted) {
+		// Pi's record must not outlive the grant it came from: a stale true would load the project
+		// settings LeanPi's surface check just refused.
+		if (!(await rememberPiProjectTrust(granted.root, undefined, false))) {
+			process.stderr.write(
+				"leanpi trust: pi's trust record could not be cleared; a previous grant may still load project resources\n",
+			);
+		}
 		process.stderr.write(`leanpi trust: ${granted.root}: ${granted.status} (${granted.reason})\n`);
 		process.exit(1);
+	}
+	// Pi keeps its own trust record, and a `--print` run cannot ask for a decision: without it every
+	// project resource is dropped, including the `.pi/agents/*.md` a host just wrote.
+	if (!(await rememberPiProjectTrust(granted.root))) {
+		process.stderr.write(
+			"leanpi trust: pi's own trust record could not be written; project agents and project settings stay off in --print runs\n",
+		);
 	}
 	process.stdout.write(`${granted.root}\n`);
 	process.exit(0);

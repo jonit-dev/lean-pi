@@ -1,6 +1,6 @@
 # PRD-066 — LeanPi runs on pi-subagents 0.88, and Studio's worker fan-out runs on it
 
-**Status:** IN PROGRESS — phases 1–2 done; Opus 5.5 high approved the change (rounds 3 and 5), leanpi@0.1.29 is published and latest, and the image proof (AC-7) passes. Phase 3: `pnpm ship` deployed staging and production (health 200), and staging shows the live fan-out; the clean staging fan-out passes (`4c466a3e`: three `worker` rows, all done); the production live-turn evidence (AC-8) waits on the owner's signed-in browser.
+**Status:** IN PROGRESS — phases 1–2 done; Opus 5.5 high approved the change (rounds 3 and 5) and the production follow-up (0.1.30), leanpi@0.1.29 is published and latest, and the image proof (AC-7) passes. Phase 3: `pnpm ship` deployed staging and production (health 200), and staging shows the live fan-out; the clean staging fan-out passes (`4c466a3e`: three `worker` rows, all done); the production live-turn evidence (AC-8) waits on the owner's signed-in browser.
 **Priority:** P1 — LeanPi's pinned pi-subagents 0.70.1 refuses every background child on Pi 1.5, and only a text patch in Studio's image hides it (AC-7). Each upstream fix since 0.70 stays out of reach until AC-1 to AC-5 land.
 **Complexity:** 5 (MEDIUM); risk override: none.
 **Owner:** Joao
@@ -41,10 +41,13 @@
    with a `workflow` field, not `workflowScript`.
 3. Studio teaches `workflow: true` with the script in a ```` ```js workflow ```` block. Its parser
    reads the worker labels from that block in the same assistant message.
-4. Studio installs LeanPi 0.1.29 and deletes its image patch.
+4. Studio installs LeanPi 0.1.30 and deletes its image patch.
 
-Risk: the gateway model (`deepseek-v4.1-flash`) must write the block and the call in one reply. AC-8
-proves this on a live turn.
+Risk: the gateway model (`deepseek-v4.1-flash`) must write the block and the call in one reply. On
+`opencode-go` the provider can route the block into the reasoning channel (Pi's `thinking` blocks),
+which upstream's `readReplyWorkflowScript` does not read. Studio therefore also teaches upstream's own
+fallback — `subagent({options: {script: "..."}})` alone — so a turn whose block never reached the text
+channel still runs on the retry. AC-8 proves this on a live turn.
 
 ## Acceptance Criteria
 
@@ -85,12 +88,12 @@ proves this on a live turn.
 **Verification:** AC-1 to AC-5.
 
 #### Phase 2: Studio uses `workflow: true` on LeanPi 0.1.29
-**Status:** DONE — code, AC-6 and the image proof (AC-7) are green; 0.1.29 published
+**Status:** DONE — code, AC-6 and the image proof (AC-7) are green; 0.1.29 published, then 0.1.30 carries the production follow-up below
 **Files:**
 - `src/goalLoop.ts` and `src/server/prompt.ts`: the round prompt and turn rule.
 - `src/server/agents/protocol/leanpi.ts`, `workflow.ts`, `child-rows.ts`: the parser, reply block, and
   per-worker rows.
-- `hosting/cloudflare/Dockerfile`: `leanpi@0.1.29`, patch step removed.
+- `hosting/cloudflare/Dockerfile`: `leanpi@0.1.30`, patch step removed.
 - `hosting/cloudflare/sandbox/leanpi-setup.mjs`: writes Pi's `models.json` so an async child can
   resolve the gateway provider (AC-7).
 - Delete `hosting/cloudflare/sandbox/patch-pi-subagents.mjs`.
@@ -98,6 +101,22 @@ proves this on a live turn.
 fixture. Studio's other agent lane owns `src/server/agents/roles.ts` (commit `7acee22`). Change the
 rule text only where it names `workflowScript`.
 **Verification:** AC-6, AC-7. Then run Studio's gate: `pnpm typecheck && pnpm lint && pnpm test && pnpm build`.
+
+#### Production follow-up (2026-11-16): three failed rows, three causes
+**Status:** DONE — fixes ready for 0.1.30, pending publish and redeploy
+The first production build turn on 0.1.29 produced three failed rows:
+1. *The assistant message that issued this call has no text in the session…* — the model wrote the
+   workflow fence into a `thinking` block (opencode-go maps reasoning there), and upstream reads only
+   text blocks. Fix: Studio's turn rule and `FAN_OUT_CALL` add upstream's fallback, `options.script`
+   only, for the retry; the block stays the primary teaching (AC-6 unchanged).
+2. *subagent: options.script replaces workflow; pass only one of them.* — the model kept
+   `workflow: true` after following that error. Fix: `clampSubagentOverride` drops the redundant
+   `workflow` when `options.script` is non-blank, so the retry runs.
+3. *runs.all item: Unknown agent 'world'.* — Pi's project-trust gate dropped `.pi/agents/*.md` because
+   `leanpi trust` wrote only LeanPi's `permissions.json`, not Pi's `<agentDir>/trust.json`; `--print`
+   cannot ask, and Studio games carry `.agents/skills`, which triggers the gate. Fix:
+   `rememberPiProjectTrust` writes Pi's record after a grant, writes `false` when a grant is refused,
+   and degrades to a warning on an unreadable store.
 
 #### Phase 3: Ship and prove it live
 **Status:** IN PROGRESS — deployed; production row proof pending the owner's browser
