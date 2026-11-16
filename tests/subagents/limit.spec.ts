@@ -232,7 +232,7 @@ describe("clampSubagentOverride (AC-5)", () => {
 		return input;
 	}
 
-	it("clamps only top-level workflow overrides, respects a lower value, never touches a plain call", () => {
+	it("clamps workflow overrides wherever the limit rides, respects a lower value, never touches a plain call", () => {
 		const map = handlers();
 		clampSubagentOverride(fakePi(map) as never, 3);
 
@@ -249,6 +249,11 @@ describe("clampSubagentOverride (AC-5)", () => {
 		// reply block: it is still a raw-script workflow and still clamps.
 		const carrier = fire(map, { options: { script: "return 1" }, globalConcurrencyLimit: 99 });
 		expect(carrier.globalConcurrencyLimit).toBe(3);
+
+		// Upstream flattens `options` into the same params, and the tool schema lists
+		// globalConcurrencyLimit as an option key, so the ceiling has to hold inside the bag too.
+		const bag = fire(map, { workflow: true, options: { globalConcurrencyLimit: 99 } });
+		expect((bag.options as Record<string, unknown>).globalConcurrencyLimit).toBe(3);
 
 		const plain = fire(map, { agent: "scout", task: "look" });
 		expect("globalConcurrencyLimit" in plain).toBe(false);

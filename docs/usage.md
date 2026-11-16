@@ -250,7 +250,7 @@ tier only after you actually run out of it.
 ## Subagents
 
 LeanPi attaches [`pi-subagents`](https://pi.dev/packages/pi-subagents) (pinned
-`0.70.1`) as one resource path through Pi's native loader. It resolves the exact
+`0.88.1`) as one resource path through Pi's native loader. It resolves the exact
 enabled extension path Pi's own settings expose and passes that path (the CLI
 adds one `--extension`, the SDK one `additionalExtensionPaths` entry), so Pi's
 canonical-path merge keeps a single copy even when the operator has configured

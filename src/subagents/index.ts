@@ -43,7 +43,7 @@ export const SUBAGENTS_DEFAULT_CONCURRENCY_LIMIT = 3;
 export const SUBAGENTS_LIMIT_KEY = "globalConcurrencyLimit";
 export const SUBAGENTS_ASYNC_KEY = "asyncByDefault";
 
-/** The parent tools the pinned package registers (verified in 0.70.1). */
+/** The parent tools the pinned package registers (verified in 0.88.1). */
 export const SUBAGENT_PARENT_TOOL_NAMES = ["subagent", "bg_wait", "subagent_supervisor"] as const;
 
 /** The subset upstream intends to be active as soon as it registers. */
@@ -196,20 +196,24 @@ export function setLimit(value: number | "reset", agentDir: string = getAgentDir
 /**
  * Clamp a model-issued workflow override down to the operator max.
  *
- * Upstream accepts a top-level `globalConcurrencyLimit` only on a raw-script workflow call:
+ * Upstream accepts a `globalConcurrencyLimit` only on a raw-script workflow call:
  * `workflow: true`, a script path, or `options.script` (the carrier its own error text tells a
  * model to switch to when a host drops the reply block). A plain `{agent, task}` call or a named
- * workflow resource rejects the field, so the handler never injects it there. A lower explicit
- * value is left alone — the operator max is a ceiling, not a floor.
+ * workflow resource rejects the field, so the handler never injects it there. Upstream flattens
+ * `options` into the same params, so the limit rides at the top level or inside `options`: clamp
+ * both, or the operator ceiling is bypassable one field over. A lower explicit value is left
+ * alone — the operator max is a ceiling, not a floor.
  */
 export function clampSubagentOverride(pi: Pick<ExtensionAPI, "on">, max: number): void {
 	pi.on("tool_call", (event) => {
 		if (event.toolName !== "subagent") return;
 		const input = event.input as Record<string, unknown>;
-		const script = (input.options as { script?: unknown } | undefined)?.script;
-		if (input.workflow === undefined && typeof script !== "string") return;
-		const requested = input[SUBAGENTS_LIMIT_KEY];
-		if (typeof requested === "number" && requested > max) input[SUBAGENTS_LIMIT_KEY] = max;
+		const options = input.options as Record<string, unknown> | undefined;
+		if (input.workflow === undefined && typeof options?.script !== "string") return;
+		for (const target of [input, options]) {
+			const requested = target?.[SUBAGENTS_LIMIT_KEY];
+			if (typeof requested === "number" && requested > max) target![SUBAGENTS_LIMIT_KEY] = max;
+		}
 	});
 }
 
