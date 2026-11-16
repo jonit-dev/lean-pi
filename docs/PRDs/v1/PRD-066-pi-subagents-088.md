@@ -1,6 +1,6 @@
 # PRD-066 — LeanPi runs on pi-subagents 0.88, and Studio's worker fan-out runs on it
 
-**Status:** IN PROGRESS — phases 1–2 implemented and verified locally; publish (AC-5) and the live proofs (AC-7, AC-8) wait on the Opus 5.5 review gate.
+**Status:** IN PROGRESS — phases 1–2 implemented and verified locally; Opus 5.5 high approved the change (round 3), and leanpi@0.1.29 is published. The image proof (AC-7) and the live proof (AC-8) remain.
 **Priority:** P1 — LeanPi's pinned pi-subagents 0.70.1 refuses every background child on Pi 1.5, and only a text patch in Studio's image hides it (AC-7). Each upstream fix since 0.70 stays out of reach until AC-1 to AC-5 land.
 **Complexity:** 5 (MEDIUM); risk override: none.
 **Owner:** Joao
@@ -25,10 +25,11 @@
   `workflowScriptPath`. A workflow is now a ```` ```js workflow ```` block in the same reply plus
   `subagent({ workflow: true })`, or `workflow: "./path.js"`. An old call answers "workflowScript was
   removed; …".
-- Studio sends only `workflowScript`:
-  - The turn rule teaches it: `src/goalLoop.ts:264`.
-  - The worker rows read the script's `label`s from the tool arguments:
-    `src/server/agents/protocol/leanpi.ts:251`.
+- Studio used to send only `workflowScript`; it now sends the reply block plus `workflow: true`:
+  - The turn rule teaches it: `src/goalLoop.ts` (`FAN_OUT_CALL`) and `src/server/prompt.ts`
+    (`STUDIO_TURN_RULE`).
+  - The worker rows read the script's `label`s from the reply block, then per-worker progress from
+    the workflow trace or the run folder: `src/server/agents/protocol/child-rows.ts`.
   - Background workers are read from the run folder: `src/server/turns.ts:171`, `:254`.
 
 ## Solution
@@ -51,9 +52,9 @@ proves this on a live turn.
 - [x] AC-2 [local]: A `workflow: true` fan-out of 5 children runs all 5, at most 3 at once, and the clamp lowers a too-high `globalConcurrencyLimit` on a `workflow` call. proof: `pnpm vitest run tests/subagents/concurrency.spec.ts tests/subagents/run.spec.ts tests/subagents/limit.spec.ts` (migrated from `workflowScript`) — Evidence: 2026-11-15: 3 files / 20 tests pass (concurrency 6, run 2, limit 12). The stub carries the script as a ```js workflow block plus the call in one assistant message; observed peak overlap is 3, 2 and 5 at the provider boundary, and the clamp acts on a `workflow`/script-path call, never a plain child.
 - [x] AC-3 [local]: A plain `{agent, task}` child is routed to its role's model (`local/m-quick:low`), and the notice names it. proof: `pnpm vitest run tests/subagents/route.spec.ts` — Evidence: 2026-11-15: 7 tests pass. Discovery is imported from the package root above 0.88's `bundle/` entry, so `worker` routes to `local/m-quick:low` with the notice `subagent worker → m-quick · low (LOW)`; `claude-code` (external-cli) is declined.
 - [x] AC-4 [local]: The compact UI sub-agent row reads "name: model (Effort)" and keeps the status dot. proof: `pnpm vitest run tests/cli/compact-ui.spec.ts` — Evidence: 2026-11-15: 5 tests pass. The row reads `Subagent Alpha: m-quick (Low)` and `reviewer: Opus 5.5 (High)`, an external runner reads `Claude Code`, and the package's success/error dot is kept.
-- [ ] AC-5 [local]: The full suite fails only the baseline file, and the published-package test pins 0.88.1. proof: `npm run prepublishOnly`, then `npm publish` of 0.1.29 — Evidence: local half green 2026-11-15: `npm run prepublishOnly` exit 0 (build, typecheck, oxlint, 179 files / 1221 tests; the cost gate reports `skipped` unless `LEANPI_COST_GATE=1`, its shipped default). `tests/runtime/verifiers.test.ts` passed in this run. `npm publish` of 0.1.29 is deliberately held until the Opus 5.5 review approves.
-- [x] AC-6 [local]: Studio's turn rule teaches `workflow: true`, and its parser gives every worker a row named by its `label` from the ```` ```js workflow ```` block (read from the workflow trace, or from the background run's status), never showing the script as chat text. proof: Studio `pnpm vitest run src/server/agents/protocol` (one new case on a recorded 0.88 reply) — Evidence: 2026-11-15: 1 file / 1 test on the reply recorded from a real 0.88 turn (`__fixtures__/leanpi-0.88-fanout.jsonl`): one row keyed by the call names `Greet A, Greet B`, and the script is not shown as chat text. The turn rule and round prompt teach the block plus `subagent({workflow: true})`. Studio gate green: typecheck, lint, 22 files / 363 tests, build.
-- [ ] AC-7 [local]: The Studio image with LeanPi 0.1.29 and no `patch-pi-subagents.mjs` runs a background worker to exit 0, with no "Background children require" error. proof: `pnpm cf:image`, then in the image `leanpi --print --mode json` with a `subagent` call that has `async: true`, and read that run's `status.json` — Evidence: pending.
+- [x] AC-5 [local]: The full suite fails only the baseline file, and the published-package test pins 0.88.1. proof: `npm run prepublishOnly`, then `npm publish` of 0.1.29 — Evidence: local half green 2026-11-15: `npm run prepublishOnly` exit 0 (build, typecheck, oxlint, 179 files / 1221 tests; the cost gate reports `skipped` unless `LEANPI_COST_GATE=1`, its shipped default). `tests/runtime/verifiers.test.ts` passed in this run. `npm publish` exit 0 on 2026-11-16: leanpi@0.1.29, shasum `d636c57ee7b8fc00b87bcfffbeb77a610716f640`, 1054 files; the registry serves it (a stale edge cache answered 404 for a few minutes), and `pnpm link:bin` refreshed the local install to 0.1.29.
+- [x] AC-6 [local]: Studio's turn rule teaches `workflow: true`, and its parser gives every worker a row named by its `label` from the ```` ```js workflow ```` block (read from the workflow trace, or from the background run's status), never showing the script as chat text. proof: Studio `pnpm vitest run src/server/agents/protocol __tests__/goalLoop.spec.ts` — Evidence: 2026-11-16: `leanpi.spec.ts` 5 tests on verbatim lines of a real 0.88 turn (`__fixtures__/leanpi-0.88-fanout.jsonl`, `__fixtures__/leanpi-0.88-trace.jsonl`): the reply row names `Greet A, Greet B`, then each worker gets its own row (`:a`, `:b`) and finishes; two tagged blocks or an unclosed fence are hidden, a split reply's prose appears once, and a stopped trace worker finishes its row. `goalLoop.spec.ts` 18 tests execute both taught snippets. The turn rule and round prompt teach the block plus `subagent({workflow: true})`. Studio gate green: typecheck, lint (incl. knip + architecture), `vitest` 22 files / 366 tests + hosting 32 / 283 + 2 / 20, build.
+- [ ] AC-7 [local]: The Studio image with LeanPi 0.1.29 and no `patch-pi-subagents.mjs` runs a background worker to exit 0, with no "Background children require" error. proof: `pnpm cf:image`, then in the image `leanpi --print --mode json` with a `subagent` call that has `async: true`, check `$HOME/.pi/agent/models.json` names the gateway provider, and read that run's `status.json` — Evidence: pending.
 - [ ] AC-8 [shared]: On production, a build turn starts a fan-out, and every worker row runs and finishes. proof: `pnpm ship`, then one live turn in a new session — Evidence: pending.
 
 ## Integration Ledger
@@ -62,7 +63,7 @@ proves this on a live turn.
 |---|---|---|---|
 | Bundled pi-subagents load | `prepareSubagents` → `bundledEntry`, `src/subagents/index.ts` | Lookup next to the entry → walk up to the nearest manifest | AC-1 |
 | Workflow fan-out | Model's `subagent({workflow: true})` → pi-subagents 0.88 | `workflowScript` (removed upstream) | AC-2, AC-8 |
-| Studio worker rows | `src/server/agents/protocol/leanpi.ts:251` | Labels from tool arguments → labels from the reply block | AC-6, AC-8 |
+| Studio worker rows | `src/server/agents/protocol/child-rows.ts` | Labels from tool arguments → labels from the reply block, one row per worker from the trace | AC-6, AC-8 |
 | Background children in the image | `hosting/cloudflare/Dockerfile` leanpi install | `patch-pi-subagents.mjs` deleted | AC-7 |
 
 ## Execution Phases
@@ -71,23 +72,27 @@ proves this on a live turn.
 **Status:** DONE
 **Files:**
 - `package.json` and `pnpm-lock.yaml`: pin 0.88.1.
-- `src/subagents/index.ts`: manifest walk (already on branch `fix/pi-subagents-088`), the second
-  lookup for a configured copy, and the clamp on `workflow`.
-- `src/subagents/route.ts`: routing.
-- `src/subagents/card.ts`: the sub-agent row.
-- The five specs named in AC-1 to AC-4.
+- `src/subagents/index.ts`: manifest walk, the second lookup for a configured copy, and the clamp on
+  every raw-script carrier (`workflow`, `options.script`, and the limit at the top level or inside
+  `options`).
+- `src/subagents/package-root.ts`: the one nearest-manifest helper (`index.ts`, `agents.ts`, and the
+  test fixture use it).
+- `src/subagents/agents.ts`: discovery imports from that package root.
+- The specs named in AC-1 to AC-4; `route.ts` and `card.ts` needed no change (`git diff main`).
 **Implementation:** Fix one failing spec at a time, at its cause. Upstream's CHANGELOG
 (0.71 to 0.88) names each behavior change. Migrate test fixtures from `workflowScript` to
 `workflow: true` plus the reply block. Do not loosen an assertion to make it pass.
 **Verification:** AC-1 to AC-5.
 
 #### Phase 2: Studio uses `workflow: true` on LeanPi 0.1.29
-**Status:** IN PROGRESS — code and AC-6 done; AC-7 waits on the publish
+**Status:** IN PROGRESS — code and AC-6 done; 0.1.29 published; AC-7 waits on the image build
 **Files:**
-- `src/goalLoop.ts`: the turn rule.
-- `src/server/agents/protocol/leanpi.ts`: the parser.
-- `src/server/turns.ts`: only if the run-folder shape changed.
+- `src/goalLoop.ts` and `src/server/prompt.ts`: the round prompt and turn rule.
+- `src/server/agents/protocol/leanpi.ts`, `workflow.ts`, `child-rows.ts`: the parser, reply block, and
+  per-worker rows.
 - `hosting/cloudflare/Dockerfile`: `leanpi@0.1.29`, patch step removed.
+- `hosting/cloudflare/sandbox/leanpi-setup.mjs`: writes Pi's `models.json` so an async child can
+  resolve the gateway provider (AC-7).
 - Delete `hosting/cloudflare/sandbox/patch-pi-subagents.mjs`.
 **Implementation:** Record one real 0.88 `--mode json` reply with a fan-out and use it as the parser
 fixture. Studio's other agent lane owns `src/server/agents/roles.ts` (commit `7acee22`). Change the
