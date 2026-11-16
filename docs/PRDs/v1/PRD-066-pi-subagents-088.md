@@ -1,6 +1,6 @@
 # PRD-066 — LeanPi runs on pi-subagents 0.88, and Studio's worker fan-out runs on it
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS — phases 1–2 implemented and verified locally; publish (AC-5) and the live proofs (AC-7, AC-8) wait on the Opus 5.5 review gate.
 **Priority:** P1 — LeanPi's pinned pi-subagents 0.70.1 refuses every background child on Pi 1.5, and only a text patch in Studio's image hides it (AC-7). Each upstream fix since 0.70 stays out of reach until AC-1 to AC-5 land.
 **Complexity:** 5 (MEDIUM); risk override: none.
 **Owner:** Joao
@@ -47,12 +47,12 @@ proves this on a live turn.
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: LeanPi finds its bundled 0.88.1 copy, and selects or refuses a user-installed copy as it did on 0.70.1. proof: `pnpm vitest run tests/subagents/native-selection.spec.ts tests/subagents/cli-entry.spec.ts tests/subagents/duplicate.spec.ts` — Evidence: pending.
-- [ ] AC-2 [local]: A `workflow: true` fan-out of 5 children runs all 5, at most 3 at once, and the clamp lowers a too-high `globalConcurrencyLimit` on a `workflow` call. proof: `pnpm vitest run tests/subagents/concurrency.spec.ts tests/subagents/run.spec.ts tests/subagents/limit.spec.ts` (migrated from `workflowScript`) — Evidence: pending.
-- [ ] AC-3 [local]: A plain `{agent, task}` child is routed to its role's model (`local/m-quick:low`), and the notice names it. proof: `pnpm vitest run tests/subagents/route.spec.ts` — Evidence: pending.
-- [ ] AC-4 [local]: The compact UI sub-agent row reads "name: model (Effort)" and keeps the status dot. proof: `pnpm vitest run tests/cli/compact-ui.spec.ts` — Evidence: pending.
-- [ ] AC-5 [local]: The full suite fails only the baseline file, and the published-package test pins 0.88.1. proof: `npm run prepublishOnly`, then `npm publish` of 0.1.29 — Evidence: pending.
-- [ ] AC-6 [local]: Studio's turn rule teaches `workflow: true`, and its parser shows one worker row per `label` from the ```` ```js workflow ```` block. proof: Studio `pnpm vitest run src/server/agents/protocol` (one new case on a recorded 0.88 reply) — Evidence: pending.
+- [x] AC-1 [local]: LeanPi finds its bundled 0.88.1 copy, and selects or refuses a user-installed copy as it did on 0.70.1. proof: `pnpm vitest run tests/subagents/native-selection.spec.ts tests/subagents/cli-entry.spec.ts tests/subagents/duplicate.spec.ts` — Evidence: 2026-11-15: 3 files / 23 tests pass on 0.88.1. 0.88 resolves the entry to `bundle/index.js`; the bundled lookup walks to the nearest manifest, a configured copy resolves to that same entry, and Pi loads one copy (`test_files 3 passed`).
+- [x] AC-2 [local]: A `workflow: true` fan-out of 5 children runs all 5, at most 3 at once, and the clamp lowers a too-high `globalConcurrencyLimit` on a `workflow` call. proof: `pnpm vitest run tests/subagents/concurrency.spec.ts tests/subagents/run.spec.ts tests/subagents/limit.spec.ts` (migrated from `workflowScript`) — Evidence: 2026-11-15: 3 files / 20 tests pass (concurrency 6, run 2, limit 12). The stub carries the script as a ```js workflow block plus the call in one assistant message; observed peak overlap is 3, 2 and 5 at the provider boundary, and the clamp acts on a `workflow`/script-path call, never a plain child.
+- [x] AC-3 [local]: A plain `{agent, task}` child is routed to its role's model (`local/m-quick:low`), and the notice names it. proof: `pnpm vitest run tests/subagents/route.spec.ts` — Evidence: 2026-11-15: 7 tests pass. Discovery is imported from the package root above 0.88's `bundle/` entry, so `worker` routes to `local/m-quick:low` with the notice `subagent worker → m-quick · low (LOW)`; `claude-code` (external-cli) is declined.
+- [x] AC-4 [local]: The compact UI sub-agent row reads "name: model (Effort)" and keeps the status dot. proof: `pnpm vitest run tests/cli/compact-ui.spec.ts` — Evidence: 2026-11-15: 5 tests pass. The row reads `Subagent Alpha: m-quick (Low)` and `reviewer: Opus 5.5 (High)`, an external runner reads `Claude Code`, and the package's success/error dot is kept.
+- [ ] AC-5 [local]: The full suite fails only the baseline file, and the published-package test pins 0.88.1. proof: `npm run prepublishOnly`, then `npm publish` of 0.1.29 — Evidence: local half green 2026-11-15: `npm run prepublishOnly` exit 0 (build, typecheck, oxlint, 179 files / 1221 tests; the cost gate reports `skipped` unless `LEANPI_COST_GATE=1`, its shipped default). `tests/runtime/verifiers.test.ts` passed in this run. `npm publish` of 0.1.29 is deliberately held until the Opus 5.5 review approves.
+- [x] AC-6 [local]: Studio's turn rule teaches `workflow: true`, and its parser shows one worker row per `label` from the ```` ```js workflow ```` block. proof: Studio `pnpm vitest run src/server/agents/protocol` (one new case on a recorded 0.88 reply) — Evidence: 2026-11-15: 1 file / 1 test on the reply recorded from a real 0.88 turn (`__fixtures__/leanpi-0.88-fanout.jsonl`): one row keyed by the call names `Greet A, Greet B`, and the script is not shown as chat text. The turn rule and round prompt teach the block plus `subagent({workflow: true})`. Studio gate green: typecheck, lint, 22 files / 363 tests, build.
 - [ ] AC-7 [local]: The Studio image with LeanPi 0.1.29 and no `patch-pi-subagents.mjs` runs a background worker to exit 0, with no "Background children require" error. proof: `pnpm cf:image`, then in the image `leanpi --print --mode json` with a `subagent` call that has `async: true`, and read that run's `status.json` — Evidence: pending.
 - [ ] AC-8 [shared]: On production, a build turn starts a fan-out, and every worker row runs and finishes. proof: `pnpm ship`, then one live turn in a new session — Evidence: pending.
 
@@ -68,7 +68,7 @@ proves this on a live turn.
 ## Execution Phases
 
 #### Phase 1: LeanPi passes its suite on 0.88.1
-**Status:** NOT STARTED
+**Status:** DONE
 **Files:**
 - `package.json` and `pnpm-lock.yaml`: pin 0.88.1.
 - `src/subagents/index.ts`: manifest walk (already on branch `fix/pi-subagents-088`), the second
@@ -82,7 +82,7 @@ proves this on a live turn.
 **Verification:** AC-1 to AC-5.
 
 #### Phase 2: Studio uses `workflow: true` on LeanPi 0.1.29
-**Status:** NOT STARTED
+**Status:** IN PROGRESS — code and AC-6 done; AC-7 waits on the publish
 **Files:**
 - `src/goalLoop.ts`: the turn rule.
 - `src/server/agents/protocol/leanpi.ts`: the parser.
