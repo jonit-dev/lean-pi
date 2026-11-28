@@ -22,6 +22,7 @@
  * Every other registration — `bash_bg`, `jobs`, `job_decide`, `monitor`, Ctrl+B,
  * `/bg` — forwards untouched.
  */
+import { baselineToolDefinitions, YIELDED_TOOL_NAMES } from "../core/tools.js";
 
 /** `pi-patty-bg-tasks`'s report of a command log that holds nothing yet. */
 const EMPTY_LOG = "(no output yet)";
@@ -35,6 +36,8 @@ interface BackgroundToolResult {
 
 interface BackgroundTool {
 	name: string;
+	promptSnippet?: string;
+	promptGuidelines?: string[];
 	execute?: (...args: unknown[]) => Promise<BackgroundToolResult>;
 	renderCall?: unknown;
 	renderResult?: unknown;
@@ -150,15 +153,30 @@ function compactBashRow(): Row | undefined {
 	return (globalThis as Record<symbol, Row | undefined>)[COMPACT_BASH_ROW];
 }
 
+/**
+ * The compact UI's `read`, `edit` and `write` with Pi's own prompt text.
+ *
+ * The package copies `promptSnippet` from `createReadTool()`, which has none, and
+ * Pi lists only tools with a snippet in `<tools>`. Live Studio build-main-4 saw no
+ * `edit` or `write` there and edited files through shell heredocs instead.
+ */
+function withPromptText(tool: BackgroundTool, argv: readonly string[]): BackgroundTool {
+	// A `--no-builtin-tools` turn (Studio's plan turn) keeps them out of the prompt.
+	if (argv.includes("--no-builtin-tools") || argv.includes("-nbt")) return tool;
+	if (!YIELDED_TOOL_NAMES.includes(tool.name) || tool.promptSnippet) return tool;
+	const own = baselineToolDefinitions(process.cwd()).find((definition) => definition.name === tool.name);
+	return { ...tool, promptSnippet: own?.promptSnippet, promptGuidelines: own?.promptGuidelines };
+}
+
 /** Runs `pi-claude-code-ui` unchanged, keeping a copy of its `bash` row. */
-export function compactUiAdapter<Pi extends { registerTool(tool: BackgroundTool): void }>(bundled: (pi: Pi) => void): (pi: Pi) => void {
+export function compactUiAdapter<Pi extends { registerTool(tool: BackgroundTool): void }>(bundled: (pi: Pi) => void, argv: readonly string[] = process.argv): (pi: Pi) => void {
 	return (pi: Pi) => {
 		const proxy = new Proxy(pi, {
 			get(target, property) {
 				if (property === "registerTool") {
 					return (tool: BackgroundTool) => {
 						if (tool.name === "bash") (globalThis as Record<symbol, Row>)[COMPACT_BASH_ROW] = { renderCall: tool.renderCall, renderResult: tool.renderResult };
-						target.registerTool(tool);
+						target.registerTool(withPromptText(tool, argv));
 					};
 				}
 				const value = Reflect.get(target, property, target);

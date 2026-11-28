@@ -15,6 +15,7 @@
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { backgroundTasksAdapter, compactUiAdapter, type BackgroundPi } from "../../src/cli/background.js";
+import { EDIT_PREFERENCE } from "../../src/core/tools.js";
 
 type BundledTool = {
 	name: string;
@@ -133,5 +134,43 @@ describe("typing while a foreground bash runs", () => {
 		expect(results).toEqual([{ action: "continue" }]);
 		const pid = /PID: (\d+)/.exec(result.content?.[0]?.text ?? "")?.[1];
 		if (pid) process.kill(-Number(pid), "SIGTERM");
+	}, 30_000);
+});
+
+/**
+ * Live Studio build-main-1..4: `<tools>` listed `bash`, `search`, `execute`… but
+ * not `read`, `edit` or `write`. The compact UI registers those three with the
+ * snippet of `createReadTool()`, which has none, and Pi lists only tools with a
+ * snippet, so the model took `edit` for missing and wrote files through heredocs.
+ */
+describe("the compact UI's read, edit and write in the system prompt", () => {
+	async function prompt(argv: string[]): Promise<string> {
+		const { buildSystemPrompt } = await import("../../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js");
+		const tools: Array<{ name: string; promptSnippet?: string; promptGuidelines?: string[] }> = [];
+		const raw: Record<string, unknown> = { registerTool: (tool: (typeof tools)[number]) => void tools.push(tool) };
+		const pi = new Proxy(raw, { get: (target, key: string) => target[key] ?? (() => undefined) });
+		const compact = (await import("pi-claude-code-ui/extensions/index.ts")).default as unknown as (pi: unknown) => void;
+		compactUiAdapter(compact, argv)(pi);
+		const named = tools.filter((tool) => ["read", "edit", "write", "bash"].includes(tool.name));
+		return buildSystemPrompt({
+			cwd: "/tmp",
+			selectedTools: named.map((tool) => tool.name),
+			toolSnippets: Object.fromEntries(named.filter((tool) => tool.promptSnippet).map((tool) => [tool.name, tool.promptSnippet])),
+			toolGuidelines: Object.fromEntries(named.map((tool) => [tool.name, tool.promptGuidelines ?? []])),
+		}) as string;
+	}
+
+	it("lists them in <tools> and asks for edit and write over shell edits", async () => {
+		const text = await prompt(["--print"]);
+		const tools = text.match(/<tools>[\s\S]*?<\/tools>/)![0];
+		for (const name of ["read", "edit", "write"]) expect(tools).toMatch(new RegExp(`^- ${name}: `, "m"));
+		expect(text).toContain(EDIT_PREFERENCE);
+	}, 30_000);
+
+	it("leaves them out under --no-builtin-tools", async () => {
+		const text = await prompt(["--print", "--no-builtin-tools"]);
+		const tools = text.match(/<tools>[\s\S]*?<\/tools>/)![0];
+		for (const name of ["read", "edit", "write"]) expect(tools).not.toMatch(new RegExp(`^- ${name}: `, "m"));
+		expect(text).not.toContain(EDIT_PREFERENCE);
 	}, 30_000);
 });
