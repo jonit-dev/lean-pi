@@ -1,0 +1,30 @@
+name: Publish
+
+# A pushed `v*` tag publishes that commit to npm through trusted publishing
+# (OIDC): no npm token exists, so nothing expires. The trusted publisher on
+# npmjs.com names this file, `publish.yml`, in `jonit-dev/lean-pi`.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/setup@v1
+        with:
+          runtime: node@24
+          cache: true
+
+      - run: pnpm build
+
+      # Trusted publishing needs npm 11.5.1 or later. The tests run locally
+      # before the tag (owner rule), so `prepublishOnly` is skipped here.
+      - run: npm install --global npm@latest
+      - run: npm publish --ignore-scripts
