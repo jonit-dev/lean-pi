@@ -439,3 +439,36 @@ describe("BUG_REVIEW B6 — a symlinked session root does not push its own paths
 		expect(escapesRoot(real, "../etc/passwd")).toBe(true);
 	});
 });
+
+describe("build-main-4 — code inside heredocs and inline scripts is not an external path", () => {
+	const root = tempDir("leanpi-perm-code-");
+	const external = (command: string): string[] => scopesOf("execute", { command }, root).filter((capability) => capability.startsWith("external_dir:"));
+
+	it("allows /**, //, and /const in heredoc bodies and -e/-c scripts that edit workspace files", () => {
+		for (const command of [
+			"cat >> src/render/sky.ts <<'EOF'\n// sky dome\n/** Sky colour. */\nexport const sky = 1;\nEOF",
+			"cat > a.ts <<EOF\n//\nEOF",
+			"cat > a.ts <<-\"END\"\n\t/** doc */\n\tEND",
+			"python3 - <<'EOF'\nimport re\ns = open('src/a.ts').read()\ns = s.replace('/** old */', '// new')\nEOF",
+			"node -e 'const s = 1;\n/const x/.test(s)'",
+			'node -e "// comment\n/** doc */"',
+			"perl -pi -e 's/\\/\\/ old/\\/\\/ new/; s#/const#/let#' src/a.ts",
+			"python3 -c 'print(\"/**\")'",
+		]) {
+			expect(external(command), command).toEqual([]);
+		}
+	});
+
+	it("still refuses genuine external paths, at top level and inside scripts", () => {
+		expect(external("cat /etc/passwd")).toEqual(["external_dir:/etc/passwd"]);
+		expect(external("ls /home/other")).toEqual(["external_dir:/home/other"]);
+		expect(external("cp foo ../outside")).toEqual(["external_dir:../outside"]);
+		expect(external("cd /tmp/other")).toEqual(["external_dir:/tmp/other"]);
+		expect(external("mkdir /const")).toEqual(["external_dir:/const"]);
+		expect(external("cat /etc/hosts <<'EOF'\n// x\nEOF")).toEqual(["external_dir:/etc/hosts"]);
+		expect(external("bash <<'EOF'\ncat /etc/shadow\nEOF")).toEqual(["external_dir:/etc/shadow"]);
+		expect(external("python3 -c \"open('/etc/passwd').read()\"")).toEqual(["external_dir:/etc/passwd"]);
+		expect(external("node -e 'require(\"fs\").readFileSync(\"/home/other/x\")'")).toEqual(["external_dir:/home/other/x"]);
+		expect(external("perl -pi -e 's/a/b/' ../outside.txt")).toEqual(["external_dir:../outside.txt"]);
+	});
+});

@@ -8,7 +8,7 @@
  * takes the strictest outcome — `shell: allow` therefore cannot buy network
  * egress, a package install or an out-of-root read.
  */
-import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, resolve as resolvePath, sep } from "node:path";
 
 export const SCOPES = [
@@ -448,6 +448,51 @@ export function pathTokens(command: string): string[] {
 }
 
 /**
+ * Heredoc bodies and `-e`/`-c` script arguments, split from the shell words.
+ * They hold code or file content, where `//`, `/**` and a `/const/` regex are
+ * not paths. Live Studio build-main-4 refused `cat >> sky.ts <<'EOF'` as
+ * `external_dir://` because the body was tokenized like a shell argument.
+ */
+function splitCode(command: string): { shell: string; code: string[] } {
+	const code: string[] = [];
+	const lines = command.split("\n");
+	const kept: string[] = [];
+	for (let index = 0; index < lines.length; index++) {
+		const line = lines[index]!;
+		kept.push(line);
+		// `<<<` is a here-string, not a heredoc.
+		for (const match of line.matchAll(/(?<!<)<<(-?)\s*(['"]?)([\w.-]+)\2/g)) {
+			const body: string[] = [];
+			while (++index < lines.length) {
+				const next = lines[index]!;
+				if ((match[1] === "-" ? next.replace(/^\t+/, "") : next) === match[3]) break;
+				body.push(next);
+			}
+			code.push(body.join("\n"));
+		}
+	}
+	const shell = kept.join("\n").replace(/(^|\s)(-[A-Za-z]*[ec]|--eval)\s+('[^']*'|"(?:[^"\\]|\\.)*")/g, (_, lead: string, flag: string, script: string) => {
+		code.push(script.slice(1, -1));
+		return `${lead}${flag} `;
+	});
+	return { shell, code };
+}
+
+/**
+ * A path token inside code reaches out only when it names a real top-level
+ * directory (`/etc/passwd`, `~/x`) or climbs out (`../x`). `//`, `/**` and
+ * `/const` name nothing on disk, so they are comments or regexes.
+ */
+function codeEscapesRoot(root: string, token: string): boolean {
+	const expanded = token.startsWith("~") ? token.replace(/^~/, process.env.HOME ?? "~") : token;
+	if (isAbsolute(expanded)) {
+		const first = expanded.split("/").find((segment) => segment.length > 0);
+		if (first === undefined || !existsSync(`/${first}`)) return false;
+	}
+	return escapesRoot(root, token);
+}
+
+/**
  * Every scope one shell command implicates, added through `add` (PRD-017 AC-13,
  * AC-15, AC-5). Shared by `execute`/`bash`/`bash_bg` and `monitor`'s command
  * source, so a second background form cannot slip past the reach the first one
@@ -459,9 +504,13 @@ function classifyCommand(command: string, root: string, add: (scope: Scope, targ
 	if (git.some(gitIsDestructive)) add("git_destructive", command);
 	if (PACKAGE_INSTALL.some((pattern) => pattern.test(command))) add("package_install", command);
 	if (NETWORK_COMMAND.some((pattern) => pattern.test(command)) || git.some(gitIsNetwork)) add("network", command);
-	for (const token of pathTokens(command)) {
+	const { shell, code } = splitCode(command);
+	for (const token of pathTokens(shell)) {
 		if (isDeviceTarget(token)) continue;
 		if (escapesRoot(root, token)) add("external_dir", token);
+	}
+	for (const token of code.flatMap(pathTokens)) {
+		if (!isDeviceTarget(token) && codeEscapesRoot(root, token)) add("external_dir", token);
 	}
 }
 
