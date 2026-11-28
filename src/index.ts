@@ -1374,7 +1374,7 @@ export function activate(pi: ExtensionAPI, options: ActivateOptions = {}): LeanP
 	// `capabilities.mcps`; registered after the provider reset above. The provider
 	// reads the same runtime the command built, so a mid-session `/mcp disable` is
 	// visible to the next compile.
-	const mcpRuntime = registerMcpCommand(commands, { cwd, config, home: homedir(), env });
+	const mcpRuntime = registerMcpCommand(commands, { cwd, config, home: env.HOME ?? homedir(), env });
 	// PRD-042: the provider is chosen from config before the client exists, so
 	// `ask()` never has to consult config. `LEANPI_LAYAY_PROVIDER` is the launcher's
 	// `--laya` / `--jev` decision and wins over the config key for that run.
@@ -1484,17 +1484,23 @@ export function activate(pi: ExtensionAPI, options: ActivateOptions = {}): LeanP
 	// A cold project's servers are discovered in the background from activation,
 	// so startup does not wait; the first selection awaits whatever is left.
 	void mcpRuntime.discover();
-	registerMcpDisclosure({ cwd, config, home: homedir(), client: jev, catalog: () => mcpRuntime.catalog(), ready: mcpRuntime.discover });
+	registerMcpDisclosure({ cwd, config, home: env.HOME ?? homedir(), client: jev, catalog: () => mcpRuntime.catalog(), ready: mcpRuntime.discover });
 	// PRD-045: the per-turn tool surface. Created once per activation — the
 	// registered-name set must not leak into a second session — and shared by the
 	// tool-surface lane and the mid-turn `mcp_request` tool.
 	const toolSurface = createToolSurface(pi, mcpRuntime.pool);
 	/** Candidate MCP tool names from the live catalog; empty with no usable config. */
-	const mcpToolNames = (): string[] => mcpRuntime.catalog().tools.map((record) => mcpToolName(record.server, record.tool));
+	const mcpToolNames = (): string[] => {
+		const catalog = mcpRuntime.catalog();
+		return [
+			...catalog.tools.map((record) => mcpToolName(record.server, record.tool)),
+			...catalog.entries.filter((entry) => entry.bundled && entry.enabled).map((entry) => mcpToolName(entry.name, "*")),
+		];
+	};
 	// A machine with no MCP config gains no extra tool; a project server that is
 	// still being discovered has no rows yet, but it will.
 	if (mcpToolNames().length > 0 || mcpRuntime.catalog().entries.some((entry) => entry.enabled && entry.scope === "project")) {
-		pi.registerTool(mcpRequestDefinition({ surface: toolSurface, catalog: () => mcpRuntime.catalog(), config, cwd, client: jev }));
+		pi.registerTool(mcpRequestDefinition({ surface: toolSurface, pool: mcpRuntime.pool, catalog: () => mcpRuntime.catalog(), config, cwd, client: jev }));
 	}
 	registerCapabilityProvider(createLspProvider({ config, root: cwd, env }));
 	// PRD-019 at PRD-014's boundary: capture every tool result into the artifact
@@ -1885,7 +1891,7 @@ export async function createLeanPiSession(options: CreateLeanPiSessionOptions = 
 	const sessionManager = options.sessionManager ?? SessionManager.inMemory();
 	// PRD-045: the MCP tools are registered per turn, so the SDK allowlist has to
 	// name them up front or Pi's registry refresh filters them out. The mid-turn
-	// `mcp_request` rides the same condition as its registration.
+	// Bundled servers are discovered on demand, so their names are wildcarded.
 	await loaded.mcpReady();
 	const mcpToolNames = loaded.mcpToolNames();
 	const { session } = await createAgentSessionFromServices({

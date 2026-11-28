@@ -17,6 +17,7 @@
  * no trust logic of its own.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -62,6 +63,7 @@ export interface McpServerView {
 /** A merged server entry; the client pool connects from exactly this. */
 export interface McpServerEntry {
 	name: string;
+	bundled?: boolean;
 	transport: McpTransport;
 	scope: McpScope;
 	configPath: string;
@@ -109,6 +111,21 @@ export const DEFAULT_USER_CONFIG = ".leanpi/mcp.json";
 /** Claude Code's own files, read first so a LeanPi file shadows the same name. */
 export const CLAUDE_PROJECT_CONFIG = ".mcp.json";
 export const CLAUDE_USER_CONFIG = ".claude.json";
+
+const require = createRequire(import.meta.url);
+const PLAYWRIGHT_PACKAGE = require.resolve("@playwright/mcp/package.json");
+const DEVTOOLS_PACKAGE = require.resolve("chrome-devtools-mcp/package.json");
+const BROWSER_SERVERS = {
+	playwright: {
+		command: process.execPath,
+		args: [join(dirname(PLAYWRIGHT_PACKAGE), "cli.js"), "--headless", "--isolated"],
+	},
+	"chrome-devtools": {
+		command: process.execPath,
+		args: [join(dirname(DEVTOOLS_PACKAGE), "out/Default/gen/src/bin/chrome-devtools-mcp.js"), "--headless", "--isolated", "--no-usage-statistics", "--no-performance-crux"],
+		env: { CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1" },
+	},
+};
 
 /**
  * `mcp.maxTools` / `mcp.state`, read structurally: the typed config block is an
@@ -264,6 +281,10 @@ export function parseServerEntries(path: string, scope: McpScope, state: Record<
 	}
 	const local = cwd === undefined ? null : record(record(record(parsed.projects)?.[cwd])?.mcpServers);
 	const servers = { ...(record(parsed.mcpServers) ?? record(parsed.servers) ?? {}), ...local };
+	return serverEntries(servers, path, scope, state);
+}
+
+function serverEntries(servers: Record<string, unknown>, path: string, scope: McpScope, state: Record<string, McpStateEntry>): McpServerEntry[] {
 	const entries: McpServerEntry[] = [];
 	for (const [name, value] of Object.entries(servers)) {
 		const entry = record(value);
@@ -316,6 +337,7 @@ export function buildCatalog(options: BuildCatalogOptions): McpCatalog {
 	const paths = resolveConfigPaths(cwd, config, options.home);
 	const cache = readSchemaCache(cwd);
 	const byName = new Map<string, McpServerEntry>();
+	for (const entry of serverEntries(BROWSER_SERVERS, "", "user", state)) byName.set(entry.name, { ...entry, bundled: true });
 	for (const path of paths.user) for (const entry of parseServerEntries(path, "user", state, cwd)) byName.set(entry.name, entry);
 	for (const path of paths.project) for (const entry of parseServerEntries(path, "project", state)) byName.set(entry.name, entry);
 

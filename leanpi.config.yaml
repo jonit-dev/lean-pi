@@ -9,7 +9,9 @@ backends:
       thinkingFormat: deepseek
     headers:
       x-opencode-session: LEANPI_OPENCODE_SESSION
-    contextWindow: 1000000
+    # The model takes 1,000,000 tokens. Pi compacts near this value, so it is
+    # the session's context ceiling. Raise it to keep more history.
+    contextWindow: 400000
     maxTokens: 32000
     cost:
       input: 0.15

@@ -22,7 +22,7 @@ import type { LeanPiConfig } from "../core/types.js";
 import type { LspMode } from "../lsp/mode.js";
 import { lspToolsForMode, LSP_TOOL_NAMES, setActiveLspTurn } from "../lsp/tools.js";
 import { resolve, type PermissionDecision, type PermissionsConfig } from "../permissions/rules.js";
-import type { McpCatalog, McpServerEntry } from "./catalog.js";
+import { readSchemaCache, writeServerSchemas, type McpCatalog, type McpServerEntry } from "./catalog.js";
 import type { McpPool } from "./client.js";
 import { fallbackServers, mcpToolId, requestCapability, type JevSelector, type SelectedMcpTool } from "./select.js";
 
@@ -132,6 +132,7 @@ export function createToolSurface(host: ToolSurfaceHost, pool: McpPool): ToolSur
 
 export interface McpRequestDeps {
 	surface: ToolSurface;
+	pool: McpPool;
 	/** Rebuilt per call, so a `/mcp refresh` is visible to the next request. */
 	catalog: () => McpCatalog;
 	config: LeanPiConfig;
@@ -159,8 +160,10 @@ export function mcpRequestDefinition(deps: McpRequestDeps): ToolDefinition {
 			const rows = catalog.tools
 				.filter((record) => eligible === undefined || eligible.has(record.server))
 				.map((record) => `- ${mcpToolId(record.server, record.tool)}: ${record.summary.split("\n")[0]!.slice(0, 100)}`);
+			const bundled = catalog.entries.filter((entry) => entry.bundled && entry.enabled).map((entry) => entry.name);
 			return [
 				"Load one more MCP tool: give its exact name (`server/tool`) from the list below, or describe what you need. Admits at most one tool per call.",
+				...(bundled.length > 0 ? [`Browser automation and debugging servers: ${bundled.join(", ")}. Ask for a server by name to list its tools, or use server/tool to load one.`] : []),
 				...(rows.length > 0 ? ["Available:", ...rows] : []),
 			].join("\n");
 		},
@@ -173,6 +176,13 @@ export function mcpRequestDefinition(deps: McpRequestDeps): ToolDefinition {
 				config: deps.config,
 				cwd: deps.cwd,
 				live: deps.surface.live(),
+				loadBundledTools: async (server) => {
+					const cached = readSchemaCache(deps.cwd)[server];
+					if (cached?.length) return cached;
+					const tools = await deps.pool.listTools(server);
+					writeServerSchemas(deps.cwd, server, tools);
+					return tools;
+				},
 				...(deps.client ? { client: deps.client } : {}),
 				...(deps.maxTools === undefined ? {} : { maxTools: deps.maxTools }),
 			});

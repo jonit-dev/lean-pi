@@ -127,7 +127,7 @@ describe("/model and /doctor (PRD-016 Phase 2)", () => {
 		expect(doctor.text).not.toContain("sk-harness-secret");
 	});
 
-	it("separates installed from signed in, reports a refused JEV probe, and does not degrade over absent MCP config (F7)", async () => {
+it("separates installed from signed in, reports a refused JEV probe, and lists the bundled MCP servers (F7)", async () => {
 		const cli = installStubCli();
 		// A JEV endpoint that rejects the credential: the old row read this as
 		// "answered in 3ms" and dropped the 401 entirely.
@@ -153,8 +153,7 @@ describe("/model and /doctor (PRD-016 Phase 2)", () => {
 		expect(doctor.text).toMatch(/backend harness \(external_harness\)\s+degraded/);
 		expect(doctor.text).toContain(`run \`${cli.bin.codex} login\``);
 		expect(doctor.text).toMatch(/jev\s+degraded\s+.*but the probe failed: JEV responded 401/);
-		// No MCP config in the fixture: optional and absent is not a fault.
-		expect(doctor.text).toMatch(/mcp\s+ok\s+0 servers/);
+		expect(doctor.text).toMatch(/mcp\s+ok\s+2 servers, 0 tools indexed/);
 		expect(doctor.text).toContain("summary: degraded");
 	});
 });

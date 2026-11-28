@@ -1,6 +1,6 @@
 {
   "name": "leanpi",
-  "version": "0.1.30",
+  "version": "0.1.31",
   "description": "Cost-aware task compiler and coding runtime built on Pi",
   "license": "MIT",
   "author": "Joao Paulo Furtado <admin@coldstartlabs.ca>",
@@ -73,6 +73,8 @@
     "@earendil-works/pi-coding-agent": "^1.5.0",
     "@earendil-works/pi-tui": "^1.5.0",
     "@hk_net/pi-usage-bars": "0.6.0",
+    "@playwright/mcp": "0.0.85",
+    "chrome-devtools-mcp": "1.13.0",
     "pi-claude-code-ui": "1.0.90",
     "pi-context-view": "0.8.0",
     "pi-patty-bg-tasks": "1.1.6",

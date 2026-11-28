@@ -125,7 +125,15 @@ undercut would not be a level.
 
 ## MCP tools
 
-An MCP server is configured in `~/.leanpi/mcp.json` (user scope, always read) or
+Playwright and Chrome DevTools MCP ship enabled. On native turns, the model can
+use `mcp_request` with `playwright` or `chrome-devtools` to list tools, or use a
+qualified name such as `playwright/browser_navigate` to load one directly. The
+servers start on demand. Browser calls launch an installed Chrome in headless
+mode with an isolated profile. `/mcp disable playwright` and
+`/mcp disable chrome-devtools` opt out for the project.
+
+Configure additional servers or override a bundled server by name in
+`~/.leanpi/mcp.json` (user scope, always read) or
 `.mcp.json` / `.leanpi/mcp.json` in the project (read only while the project is
 trusted), in the usual `mcpServers` shape:
 
@@ -144,7 +152,7 @@ A trusted project's stdio servers are discovered by themselves, as in Claude
 Code: when the session starts, each one with no cached schema is connected in the
 background and its `tools/list` is cached. The first turn waits for that; a
 server that fails or hangs (20 s request timeout) is reported once on stderr and
-left out. Any other server contributes nothing until it has been connected once:
+left out. Other user-configured servers contribute nothing until they have been connected once:
 `/mcp refresh [<server>]` connects, reads `tools/list`, writes the schema cache
 and disconnects. `/mcp` lists what each server offers — transport, scope, health
 and tool count. Otherwise a connection opens the first time a selected tool is

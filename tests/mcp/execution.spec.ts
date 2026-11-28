@@ -16,7 +16,7 @@ import { nativeBackend, bootSession, tempDir, toolNamesOf, writeConfig } from ".
 import { startStubBackend, type StubBackend, type StubStep } from "../helpers/stub-backend.js";
 import { startStubJev, type StubJev, type StubJevResponder } from "../helpers/stub-jev.js";
 import { seedUserPermissions } from "../permissions/fixtures.js";
-import { call, drive } from "../permissions/harness.js";
+import { call, drive, toolMessages } from "../permissions/harness.js";
 import { mcpEnv, mcpResponder, seedSchemaCache, stdioFixtures, tempHome, toolsFor, writeProjectMcpConfig, type StdioFixture } from "./helpers.js";
 
 const closers: Array<() => Promise<void> | void> = [];
@@ -266,10 +266,13 @@ describe("PRD-045 Phase 1 — JEV-selected MCP tools are callable (AC-1 to AC-4)
 		expect(reports).toHaveLength(1);
 	});
 
-	it("a machine with no MCP config gains no mcp_request tool", async () => {
+	it("loads both bundled browser tools on demand without any MCP config", async () => {
 		const cwd = tempDir("leanpi-no-mcp-");
 		const env = mcpEnv(tempHome());
-		const backend = await startStubBackend(drive([{ text: "done" }]));
+		const backend = await startStubBackend(drive([
+			call("mcp_request", { query: "playwright/browser_navigate" }),
+			call("mcp_request", { query: "chrome-devtools/new_page" }),
+		]));
 		const jev = await startStubJev([mcpResponder({ any: false })]);
 		closers.push(() => backend.close(), () => jev.close());
 		writeConfig(cwd, {
@@ -277,12 +280,16 @@ describe("PRD-045 Phase 1 — JEV-selected MCP tools are callable (AC-1 to AC-4)
 			models: { balanced: { backend: "local", model: "cheap-fast" } },
 			jev: { endpoint: jev.url, apiKey: "test-key" },
 		});
-		grantTrust(cwd, env);
+		seedUserPermissions(env, { defaults: { mcp: "allow" } });
 		const session = await bootSession({ cwd, agentDir: tempDir("leanpi-agent-"), env });
 		closers.push(() => session.session.dispose());
 
-		await session.session.prompt("do the thing");
-		expect(activeTools(backend)).not.toContain("mcp_request");
+		await session.session.prompt("open a page and inspect it");
+		const initialTools = toolNamesOf(backend.requests[0]!.body);
+		expect(initialTools).toContain("mcp_request");
+		expect(initialTools.some((name) => name.startsWith("mcp__"))).toBe(false);
+		expect(activeTools(backend)).toContain("mcp__playwright__browser_navigate");
+		expect(activeTools(backend), toolMessages(backend)).toContain("mcp__chrome-devtools__new_page");
 	});
 });
 

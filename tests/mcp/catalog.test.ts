@@ -41,7 +41,7 @@ describe("PRD-006 AC-1 — `/mcp` lists the merged user and project scope", () =
 		const cwd = tempDir("leanpi-mcp-catalog-");
 		const env = mcpEnv(home);
 		const user = stdioFixtures(join(cwd, "user-fixtures"), [{ name: "files", hints: ["read_file", "write_file"] }]);
-		writeUserMcpConfig(home, { ...user.entries, "remote-api": { transport: "http", url: "http://127.0.0.1:9/mcp", tools: ["query"] } });
+		writeUserMcpConfig(home, { ...user.entries, playwright: { command: "/bin/true", enabled: false }, "remote-api": { transport: "http", url: "http://127.0.0.1:9/mcp", tools: ["query"] } });
 		// The project copy of `files` shadows the user copy; it is also the one whose
 		// tool count the listing must report.
 		const project = stdioFixtures(join(cwd, "project-fixtures"), [{ name: "files", hints: ["project_read", "project_write", "project_search"] }]);
@@ -71,7 +71,8 @@ describe("PRD-006 AC-1 — `/mcp` lists the merged user and project scope", () =
 		expect(result.text.match(/- files \(/g)).toHaveLength(1);
 
 		const catalog = runtime.catalog();
-		expect(catalog.servers.map((server) => server.name)).toEqual(["files", "remote-api"]);
+		expect(catalog.servers.map((server) => server.name)).toEqual(["chrome-devtools", "files", "playwright", "remote-api"]);
+		expect(catalog.entries.find((entry) => entry.name === "playwright")).toMatchObject({ command: "/bin/true", enabled: false });
 		expect(catalog.servers.find((server) => server.name === "files")).toMatchObject({ scope: "project", transport: "stdio", toolCount: 3 });
 		expect(catalog.servers.find((server) => server.name === "remote-api")).toMatchObject({ scope: "user", transport: "http", toolCount: 1 });
 		// The project hints are the rows, so the shadow really happened.
@@ -82,7 +83,7 @@ describe("PRD-006 AC-1 — `/mcp` lists the merged user and project scope", () =
 		expect(user.started("files")).toBe(false);
 		expect(project.started("files")).toBe(false);
 
-		// Negative control: an empty config pair yields zero rows.
+		// Bundled servers are listed without connecting or loading their schemas.
 		const emptyHome = tempHome();
 		const emptyCwd = tempDir("leanpi-mcp-empty-");
 		baseConfig(emptyCwd);
@@ -90,7 +91,12 @@ describe("PRD-006 AC-1 — `/mcp` lists the merged user and project scope", () =
 		const emptyRegistry = createCommandRegistry();
 		const emptyRuntime = track(registerMcpCommand(emptyRegistry, { cwd: emptyCwd, config: emptyConfig, home: emptyHome }));
 		expect(emptyRuntime.catalog().tools).toHaveLength(0);
-		expect((await emptyRegistry.dispatch("/mcp", { cwd: emptyCwd })).text).toBe("no MCP servers configured");
+		expect(emptyRuntime.catalog().servers.map(({ name, enabled, health }) => ({ name, enabled, health }))).toEqual([
+			{ name: "chrome-devtools", enabled: true, health: "disconnected" },
+			{ name: "playwright", enabled: true, health: "disconnected" },
+		]);
+		expect((await emptyRegistry.dispatch("/mcp disable playwright", { cwd: emptyCwd })).ok).toBe(true);
+		expect(emptyRuntime.catalog().servers.find((server) => server.name === "playwright")?.enabled).toBe(false);
 	});
 
 	it("drops the project-local mcp.json while the project is untrusted (PRD-017's gate)", async () => {
@@ -190,6 +196,8 @@ describe("MCP servers configured for Claude Code are found without a LeanPi conf
 			["cc-local", "user"],
 			["cc-project", "project"],
 			["cc-user", "user"],
+			["chrome-devtools", "user"],
+			["playwright", "user"],
 		]);
 	});
 });

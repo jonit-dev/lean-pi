@@ -115,7 +115,7 @@ describe("PRD-001 Phase 1 — bootstrap and the baseline tool surface", () => {
 			// five baseline names active (asserted through `activation.tools` above
 			// and by AC-2 below).
 			expect([...loaded.extensions[0]!.tools.keys()].sort()).toEqual(
-				["edit", "execute", "read", "search", "write", ARTIFACT_TOOL_NAME, TODO_ADD_TOOL_NAME, TODO_UPDATE_TOOL_NAME, ...LSP_TOOL_NAMES].sort(),
+				["edit", "execute", "read", "search", "write", "mcp_request", ARTIFACT_TOOL_NAME, TODO_ADD_TOOL_NAME, TODO_UPDATE_TOOL_NAME, ...LSP_TOOL_NAMES].sort(),
 			);
 		} finally {
 			delete process.env.LEANPI_CWD;
@@ -204,10 +204,10 @@ describe("PRD-001 Phase 1 — bootstrap and the baseline tool surface", () => {
 		// Every request offered the five baseline tools plus PRD-014's expand
 		// affordance, which the tool-output pipeline needs whenever it can turn a
 		// large result into an `artifact://` reference. The LSP group stays
-		// inactive; the pi-subagents parent tools are active once attached.
+		// inactive; the pi-subagents parent tools and the bundled MCP router are active.
 		expect(stub.requests).toHaveLength(6);
 		for (const request of stub.requests) {
-			expect(toolNamesOf(request.body)).toEqual(["artifact", "bg_wait", "edit", "execute", "read", "search", "subagent", "write"]);
+			expect(toolNamesOf(request.body)).toEqual(["artifact", "bg_wait", "edit", "execute", "mcp_request", "read", "search", "subagent", "write"]);
 		}
 
 		// write → search → read → edit → execute, each observed at the next request.

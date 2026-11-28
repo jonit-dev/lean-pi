@@ -287,6 +287,7 @@ export interface CapabilityRequestInput {
 	client?: JevSelector;
 	maxTools?: number;
 	readCache?: (cwd: string) => Record<string, CachedTool[]>;
+	loadBundledTools?: (server: string) => Promise<CachedTool[]>;
 }
 
 export interface CapabilityAdmission {
@@ -330,6 +331,23 @@ export async function requestCapability(input: CapabilityRequestInput): Promise<
 	registerMcpSite();
 	const maxTools = input.maxTools ?? input.catalog.maxTools;
 	const catalog = input.catalog;
+	if (maxTools === 0) return refuse("not_available", "mcp.maxTools is zero", input.live, false);
+	const query = input.query.trim();
+	const [server, toolName] = query.split("/");
+	const bundled = catalog.entries.find((entry) => entry.bundled && entry.enabled && entry.name === server);
+	if (bundled && input.loadBundledTools) {
+		try {
+			const tools = await input.loadBundledTools(bundled.name);
+			const tool = tools.find((entry) => entry.name === toolName);
+			if (tool && query === mcpToolId(bundled.name, tool.name)) {
+				return admit({ server: bundled.name, transport: bundled.transport, tool: tool.name, description: tool.description, inputSchema: tool.inputSchema, score: 1 }, input.live, maxTools);
+			}
+			const names = tools.map((entry) => mcpToolId(bundled.name, entry.name)).join(", ");
+			return refuse("no_match", `ask for one of these tools by exact name: ${names}`, input.live, false);
+		} catch (error) {
+			return refuse("not_available", `${bundled.name}: ${error instanceof Error ? error.message : String(error)}`, input.live, false);
+		}
+	}
 	if (catalog.tools.length === 0) return refuse("not_available", "no MCP catalog entries are available", input.live, false);
 	const readCache = input.readCache ?? readSchemaCache;
 	const cache = readCache(input.cwd);
@@ -359,7 +377,6 @@ export async function requestCapability(input: CapabilityRequestInput): Promise<
 	// the bare tool), else a lexical match, within the eligible servers.
 	const allowed = new Set(fallbackServers(catalog));
 	const scoped = catalog.tools.filter((record) => allowed.has(record.server));
-	const query = input.query.trim();
 	const exact = scoped.find((record) => [mcpToolId(record.server, record.tool), `mcp__${record.server}__${record.tool}`, record.tool].includes(query));
 	const best = exact ? { record: exact, score: Number.MAX_SAFE_INTEGER } : lexicalSelect(scoped, query, 1)[0];
 	if (!best) {
