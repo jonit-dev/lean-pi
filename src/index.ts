@@ -29,7 +29,7 @@ import { commandRegistry, type CommandContext, type CommandRegistry } from "./co
 import { registerJevCommands } from "./commands/jev.js";
 import { registerThinkingFoldCommand } from "./commands/thinking-fold.js";
 import { registerSubagentsLimitCommand } from "./commands/subagents-limit.js";
-import { apiKeyFor, ConfigError, DEFAULT_CONTEXT_CONFIG, loadConfig, toPiConfigValue, writeSkillsState } from "./core/config.js";
+import { apiKeyFor, ConfigError, loadConfig, parseContext, toPiConfigValue, writeSkillsState } from "./core/config.js";
 import { buildStaticPrefix } from "./core/instructions/prefix.js";
 import { LEANPI_EXTENSION_NAME, LEANPI_VERSION } from "./core/package-info.js";
 import { clearCapabilityProviders, compileRecordOf, registerCapabilityProvider, setCompilerContext } from "./compiler/index.js";
@@ -56,7 +56,7 @@ import {
 } from "./telemetry/index.js";
 import { createArtifactStore, type ArtifactStore } from "./context/artifacts.js";
 import { compressToolImages, pruneImageHighWater } from "./context/image-budget.js";
-import { dropRefusedImages } from "./context/image-refusal.js";
+import { dropRefusedImages, normalizeImageRefusal } from "./context/image-refusal.js";
 import type { WorkingStateSources } from "./context/working-state.js";
 import { reduceToolOutput } from "./rtk/index.js";
 import {
@@ -173,7 +173,7 @@ export interface LeanPiActivation {
 	readonly jev: JevClient;
 	/** The MCP tools registered at startup, available after mcpReady. */
 	mcpToolNames(): string[];
-	/** Resolves after startup discovery and MCP tool registration. */
+	/** Resolves when the startup MCP tool set is registered. */
 	mcpReady(): Promise<void>;
 	/**
 	 * PRD-041: record the limit `subagentsFactory` captured for this session so
@@ -1161,6 +1161,7 @@ function installTurnHooks(
 		settledMessages.push(...event.messages);
 	});
 
+	pi.on("message_end", normalizeImageRefusal);
 	pi.on("agent_before_settle", async (event, ctx) => {
 		const unblocked = dropRefusedImages(event, ctx);
 		if (unblocked) return unblocked;
@@ -1174,23 +1175,25 @@ function installTurnHooks(
 		if (!failure || failure.kind === "auth") return pruned;
 		const transient = failure.kind === "transient_rate_limit";
 		if (!transient && !run.pinned && run.backend !== undefined) sessionLimits.mark(run.backend);
-		if (run.pinned || routePins().model || run.retried) return pruned;
+		const canFallback = !run.pinned && !routePins().model && !run.retried;
+		if (!transient && !canFallback) return pruned;
 		const failed = [...ctx.sessionManager.getBranch()].reverse().find((entry) => entry.type === "message" && entry.message.role === "assistant");
 		if (!failed) return pruned;
 		// Pi already omits the failed attempt when Escape cancels its retry delay.
 		if (transient && !event.context.contextEntries.some((entry) => entry.sourceEntry.id === failed.id && entry.messages.length > 0)) return pruned;
-		const chosen = resolveRoleAvoiding(deps.config, run.context.contract?.routing.executor_class ?? run.context.role,
-			(backend) => backend === run.backend || sessionLimits.isLimited(backend), { nativeOnly: transient });
-		if (!chosen || chosen.ref.backend === run.backend || sessionLimits.isLimited(chosen.ref.backend)) {
+		const ref = canFallback ? resolveRoleAvoiding(deps.config, run.context.contract?.routing.executor_class ?? run.context.role,
+			(backend) => backend === run.backend || sessionLimits.isLimited(backend), { nativeOnly: transient })?.ref : undefined;
+		const model = ref && ref.backend !== run.backend && !sessionLimits.isLimited(ref.backend)
+			? ctx.modelRegistry.find(piProviderFor(ref), ref.model)
+			: undefined;
+		if (!ref || !model || !(await pi.setModel(model))) {
 			if (transient) ctx.ui.notify("session model is still rate-limited after retries", "warning");
 			return pruned;
 		}
-		const model = ctx.modelRegistry.find(piProviderFor(chosen.ref), chosen.ref.model);
-		if (!model || !(await pi.setModel(model))) return pruned;
 		run.retried = true;
-		run.backend = chosen.ref.backend;
+		run.backend = ref.backend;
 		const reason = transient ? "session model is rate-limited" : "session quota exceeded";
-		fallbackNotice = `${reason}; retrying this turn on ${chosen.ref.backend}/${chosen.ref.model}`;
+		fallbackNotice = `${reason}; retrying this turn on ${ref.backend}/${ref.model}`;
 		// Keep the refusal in raw history while restoring the original runnable request.
 		return { entries: [...(pruned?.entries ?? event.entries), { type: "context_edit" as const, targetId: failed.id, replacement: null }], continue: true };
 	});
@@ -1312,7 +1315,7 @@ export function activate(pi: ExtensionAPI, options: ActivateOptions = {}): LeanP
 	const commands = options.commands ?? commandRegistry;
 	// Older SDK callers can supply a parsed config that predates image budgets.
 	const config = options.config
-		? { ...options.config, context: { ...DEFAULT_CONTEXT_CONFIG, ...options.config.context } }
+		? { ...options.config, context: parseContext(options.config.context) }
 		: loadConfig(cwd, {}, env);
 	// PRD-048 Phase 2: a Manual pick carries across a restart with the model pin,
 	// the hand-picked effort or both; `remember_manual_model: false` keeps it
@@ -1498,24 +1501,32 @@ export function activate(pi: ExtensionAPI, options: ActivateOptions = {}): LeanP
 			return selection.skills;
 		},
 	});
-	registerMcpDisclosure({ cwd, config, home: env.HOME ?? homedir(), client: jev, catalog: mcpRuntime.catalog, ready: mcpRuntime.discover });
+	const reportMcpSetupFailure = (error: unknown): void => {
+		process.stderr.write(`leanpi: MCP setup failed: ${error instanceof Error ? error.message : String(error)}\n`);
+	};
+	const discovery = mcpRuntime.discover().catch(reportMcpSetupFailure);
+	const ready = () => discovery;
+	registerMcpDisclosure({ cwd, config, home: env.HOME ?? homedir(), client: jev, catalog: mcpRuntime.catalog, ready });
 	const toolSurface = createToolSurface(pi);
+	const startupCatalog = mcpRuntime.catalog();
 	const mcpNames: string[] = [];
-	const mcpReady = mcpRuntime.discover().then(async () => {
-		const catalog = mcpRuntime.catalog();
-		if (!catalog.entries.some((entry) => entry.enabled)) return;
-		const deps = { pool: mcpRuntime.pool, catalog: mcpRuntime.catalog, config, cwd, client: jev };
-		const definitions = [mcpRequestDefinition(deps), mcpCallDefinition(deps)];
-		// Keep a bounded startup set of direct tools for JEV-off workflows.
-		if (jev.getMode() === "disabled") {
-			const { tools } = await selectMcpTools({ catalog, request: "", config, cwd });
-			definitions.push(...mcpToolDefinitions(tools, mcpRuntime.pool));
-		}
-		for (const definition of definitions) {
+	if (startupCatalog.entries.some((entry) => entry.enabled)) {
+		const deps = { pool: mcpRuntime.pool, catalog: mcpRuntime.catalog, config, cwd, client: jev, ready };
+		for (const definition of [mcpRequestDefinition(deps), mcpCallDefinition(deps)]) {
 			pi.registerTool(definition);
 			mcpNames.push(definition.name);
 		}
-	});
+	}
+	// Only JEV-off sessions wait at boot, to preserve the bounded direct set.
+	const mcpReady = jev.getMode() === "disabled" && startupCatalog.maxTools > 0
+		? discovery.then(async () => {
+			const { tools } = await selectMcpTools({ catalog: mcpRuntime.catalog(), request: "", config, cwd });
+			for (const definition of mcpToolDefinitions(tools, mcpRuntime.pool)) {
+				pi.registerTool(definition);
+				mcpNames.push(definition.name);
+			}
+		}).catch(reportMcpSetupFailure)
+		: Promise.resolve();
 	registerCapabilityProvider(createLspProvider({ config, root: cwd, env }));
 	// PRD-019 at PRD-014's boundary: capture every tool result into the artifact
 	// store, then hand the executor the reduced or raw text the configured mode
@@ -1834,7 +1845,7 @@ export async function createLeanPiSession(options: CreateLeanPiSessionOptions = 
 	const cwd = options.cwd ?? process.cwd();
 	// Upstream's global settings use getAgentDir independently of this SDK path.
 	const agentDir = options.agentDir ?? getAgentDir();
-	ensureRetryDefaults(agentDir);
+	if (!options.settingsManager || options.agentDir !== undefined) ensureRetryDefaults(agentDir);
 	const retryOverride = options.settingsManager?.getSettings().retry;
 	// One manager for resource discovery and the session's own loader: Pi's
 	// canonical-path merge then dedupes LeanPi's selected upstream entry against

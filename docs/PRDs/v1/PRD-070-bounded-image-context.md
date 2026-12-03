@@ -1,6 +1,6 @@
 # PRD-070: Bounded Image Compression and High-Water Context Pruning
 
-**Status:** IMPLEMENTED, full-project verification pending
+**Status:** IN PROGRESS
 **Priority:** P1 — 549 uncompressed image blocks bloated 63 sessions by 474.5 MB (up to 52.06 MB / 49 images in one session).
 **Complexity:** 2 (MEDIUM); risk override: none.
 **Owner:** Joao
@@ -83,3 +83,5 @@ flowchart TD
 
 - Per-turn sliding-window eviction of images (would bust KV cache on every turn).
 - Changing Pi's `image-refusal.ts` error-recovery behavior when a model endpoint rejects vision inputs.
+
+Opus 5.5 high identified repeated eviction when retained images alone exceed the byte cap, a resize result that fits but reports no resize, insufficient tool-result coverage, and missing SDK config validation. The settlement policy preserves the configured recent images. When those images alone exceed the byte cap, the same byte limit applies to older images and the count cap still applies to all images. One turn can accumulate more images before settlement. The regression suites cover real Pi tool results and skip retry backoff for permanent image refusals.

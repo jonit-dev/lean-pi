@@ -1,9 +1,10 @@
-import { globSync, readFileSync, rmSync } from "node:fs";
+import { globSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { loadConfig } from "../src/core/config.js";
+import type { ContextConfig } from "../src/core/types.js";
 import { fixtureRepo, bootSession, bindHeadlessUI, nativeBackend, writeConfig } from "./helpers/fixtures.js";
-import { startStubBackend } from "./helpers/stub-backend.js";
+import { startStubBackend, type StubStep } from "./helpers/stub-backend.js";
 
 const PNG = readFileSync(new URL("./runtime/fixtures/web/baseline.png", import.meta.url));
 const image = (bytes: Buffer) => ({ type: "image" as const, data: bytes.toString("base64"), mimeType: "image/png" });
@@ -13,8 +14,11 @@ afterEach(async () => {
 	for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-async function visionSession(context: Record<string, number> = {}, useLegacyConfig = false) {
-	const stub = await startStubBackend([], { respond: () => ({ text: "done" }) });
+async function visionSession(
+	context: Record<string, number> = {},
+	options: { steps?: StubStep[]; modifyContext?: (context: ContextConfig) => void } = {},
+) {
+	const stub = await startStubBackend(options.steps ?? [{ text: "done" }]);
 	cleanup.push(() => stub.close());
 	const { cwd, agentDir } = fixtureRepo();
 	cleanup.push(() => {
@@ -28,19 +32,15 @@ async function visionSession(context: Record<string, number> = {}, useLegacyConf
 		jev: { mode: "disabled" },
 		context,
 	});
-	const config = useLegacyConfig ? loadConfig(cwd) : undefined;
-	if (config) {
-		for (const key of Object.keys(config.context)) {
-			if (key.startsWith("image_")) Reflect.deleteProperty(config.context, key);
-		}
-	}
+	const config = options.modifyContext ? loadConfig(cwd) : undefined;
+	if (config) options.modifyContext?.(config.context);
 	const app = await bootSession({ cwd, agentDir, config });
 	cleanup.push(() => app.session.dispose());
 	await bindHeadlessUI(app);
-	return { cwd, session: app.session };
+	return { cwd, session: app.session, config: app.activation.config.context };
 }
 
-async function screenshot(context: Record<string, number>) {
+async function screenshot(context: Record<string, number>, input = image(PNG)) {
 	const { cwd, session } = await visionSession(context);
 	const result = await session.extensionRunner.emitToolResult({
 		type: "tool_result",
@@ -48,7 +48,7 @@ async function screenshot(context: Record<string, number>) {
 		toolName: "take_screenshot",
 		input: {},
 		isError: false,
-		content: [image(PNG)],
+		content: [input],
 		structuredContent: { captured: true },
 	});
 	return { cwd, result };
@@ -106,7 +106,69 @@ it.each([
 });
 
 it("uses image budget defaults for an SDK config created before the image settings existed", async () => {
-	const { session } = await visionSession({}, true);
+	const { session } = await visionSession({}, {
+		modifyContext: (context) => {
+			for (const key of Object.keys(context)) {
+				if (key.startsWith("image_")) Reflect.deleteProperty(context, key);
+			}
+		},
+	});
 	await session.prompt("keep this screenshot", { images: [image(PNG)] });
 	expect(session.sessionManager.getEntries().filter((entry) => entry.type === "context_edit")).toEqual([]);
+});
+
+it("keeps a bounded normalized Pi image without requiring a resize", async () => {
+	const canonical = image(PNG);
+	const { result } = await screenshot({ image_max_bytes: 460 }, { ...canonical, data: canonical.data + "\n".repeat(32) });
+	expect(result?.content).toContainEqual(canonical);
+});
+
+it("avoids pruning on every small addition when the protected images exceed the watermark", async () => {
+	const small = { ...image(PNG), data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" };
+	const { session } = await visionSession({ image_total_max_bytes: 350 });
+	const manager = session.sessionManager;
+	const edits = () => manager.getEntries().filter((entry) => entry.type === "context_edit");
+	await session.prompt("remember these", { images: [small, image(PNG)] });
+	await session.prompt("add a small screenshot", { images: [small] });
+	expect(edits()).toEqual([]);
+	await session.prompt("add another small screenshot", { images: [small] });
+	expect(edits()).toHaveLength(1);
+});
+
+it("uses the file parser's retention default and validation for SDK-supplied context", async () => {
+	const { config } = await visionSession({}, {
+		modifyContext: (context) => {
+			context.image_max_live = 1;
+			Reflect.deleteProperty(context, "image_keep_recent");
+		},
+	});
+	expect(config.image_keep_recent).toBe(1);
+	await expect(visionSession({}, { modifyContext: (context) => { context.image_keep_recent = 9; } })).rejects.toThrow("context.image_keep_recent");
+});
+
+it("prunes a real tool result while preserving its call metadata, text, and artifact note", async () => {
+	const { cwd, session } = await visionSession({ image_max_live: 2, image_max_bytes: 256, image_max_width: 8, image_max_height: 8 }, {
+		steps: [
+			{ toolCalls: ["old", "new", "newest"].map((id) => ({ id, name: "read", args: { path: "capture.png" } })) },
+			{ text: "done" },
+		],
+	});
+	writeFileSync(join(cwd, "capture.png"), PNG);
+	await session.prompt("read the screenshot three times");
+	const manager = session.sessionManager;
+	const raw = manager.getEntries().flatMap((entry) => entry.type === "message" && entry.message.role === "toolResult" ? [entry.message] : []);
+	const live = manager.buildSessionContext().messages.filter((message) => message.role === "toolResult");
+	expect(raw).toHaveLength(3);
+	expect(live).toHaveLength(3);
+	const [old, ...recent] = raw;
+	const [edited, ...retained] = live;
+	expect(edited).toMatchObject({ toolCallId: old!.toolCallId, toolName: "read" });
+	expect(old!.content.filter((part) => part.type === "image")).toHaveLength(1);
+	expect(edited!.content.some((part) => part.type === "image")).toBe(false);
+	const originalText = old!.content.filter((part) => part.type === "text");
+	expect(originalText).toHaveLength(2);
+	expect(edited!.content).toEqual(expect.arrayContaining(originalText));
+	expectArchivedPng(cwd, originalText[1]?.text.match(/artifact:\/\/image\/[a-f\d]{64}/)?.[0]);
+	expect(retained).toEqual(recent);
+	expect(retained.every((message) => message.content.some((part) => part.type === "image"))).toBe(true);
 });

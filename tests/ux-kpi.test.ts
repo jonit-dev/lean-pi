@@ -168,6 +168,8 @@ describe("ux-kpi", () => {
 				bash({ timeout: 301 }),
 				bash({ timeout: 4200, run_in_background: false }),
 				bash({ timeout: 300 }),
+				bash({ timeout: 120_000 }),
+				bash({ timeout: 300_499 }),
 				bash({ timeout: 4200, run_in_background: true }),
 				bash({}),
 				bash({ timeout: "4200" }),

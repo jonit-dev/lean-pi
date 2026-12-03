@@ -65,16 +65,16 @@ export const EDIT_PREFERENCE = "Change project files with edit and write, not ba
 export const SEARCH_PREFERENCE = "Use search to find text in project files.";
 export const READ_PREFERENCE = "Use read to inspect files and page through long results.";
 
-const TOOL_PREFERENCES = { edit: EDIT_PREFERENCE, read: READ_PREFERENCE, search: SEARCH_PREFERENCE } as const;
+const TOOL_PREFERENCES: Partial<Record<BaselineToolName, string>> = { edit: EDIT_PREFERENCE, read: READ_PREFERENCE, search: SEARCH_PREFERENCE };
 
 export function baselineToolDefinitions(cwd: string): ToolDefinition[] {
 	const definitions: ToolDefinition[] = [];
 	for (const name of BASELINE_TOOL_NAMES) {
 		const raw = BASELINE_TOOL_MAP[name](cwd) as unknown as ToolDefinition;
 		const definition = raw.name === name ? raw : { ...raw, name, label: name };
+		const preference = TOOL_PREFERENCES[name];
 		if (name === "execute") definitions.push(boundedCommand(definition));
-		else if (name === "write") definitions.push(definition);
-		else definitions.push({ ...definition, promptGuidelines: [...(definition.promptGuidelines ?? []), TOOL_PREFERENCES[name]] });
+		else definitions.push(preference ? { ...definition, promptGuidelines: [...(definition.promptGuidelines ?? []), preference] } : definition);
 	}
 	return definitions;
 }

@@ -1,7 +1,7 @@
 # PRD-067 — Foreground bash cannot freeze a session, and `pnpm kpi` runs on pi-subagents 0.88
 
-**Status:** NOT STARTED
-**Priority:** P0 — AC-1 to AC-5 are open; 120 foreground `bash` calls froze turns for up to 3,600 s (including an operator-aborted 53-minute hang and a 2,400,000 s 32-bit timer overflow), and `pnpm kpi` crashes with `ENOTDIR` on every machine running `pi-subagents` 0.88.
+**Status:** IN PROGRESS
+**Priority:** P0 — 120 foreground `bash` calls froze turns for up to 3,600 s (including an operator-aborted 53-minute hang and a 2,400,000 s 32-bit timer overflow), and `pnpm kpi` crashes with `ENOTDIR` on every machine running `pi-subagents` 0.88.
 **Complexity:** 1 (LOW); risk override: none.
 **Owner:** Joao
 **Depends on:** None
@@ -23,25 +23,26 @@ Mined on 2026-12-02 from 257 non-tmp Pi session JSONL files in `~/.pi/agent/sess
 
 ```mermaid
 flowchart TD
-  A[bash call] --> B{timeout >= 60000?}
-  B -- yes --> C[normalize ms to seconds]
-  B -- no --> D[keep seconds]
-  C --> E{run_in_background?}
-  D --> E
+  A[bash call] --> E{run_in_background?}
   E -- true --> F[pass through to upstream]
-  E -- false --> G[clamp to 1..300s foreground ceiling]
+  E -- false --> B{positive timeout >= 60000?}
+  B -- yes --> C[normalize ms to seconds]
+  B -- no --> D[keep seconds or upstream default]
+  C --> G[clamp positive timeout to 1..300s]
+  D --> G
   G --> H[auto-background <= 300s + append run_in_background hint if clamped]
 ```
 
 1. **Wrap `bash` in `src/cli/background.ts` (`boundForegroundTimeout`):** Compose with `reportEmptyOutput(bash)` at `src/cli/background.ts:135`.
    - Export `MAX_FOREGROUND_TIMEOUT_SECONDS = 300` and `MS_TIMEOUT_THRESHOLD = 60_000`.
-   - When `params.timeout` is a positive finite number `>= 60_000`, treat it as milliseconds (`Math.max(1, Math.round(timeout / 1000))`) so `2400000` becomes `2400 s` instead of overflowing `setTimeout`.
-   - When `!params.run_in_background`, clamp normalized `timeout` to `[1, MAX_FOREGROUND_TIMEOUT_SECONDS]` (leaving omitted `timeout` untouched so upstream's 120 s default still governs normal commands). If the command auto-backgrounds after clamping, append one note to the text block telling the model the foreground ceiling was `300s` and future long waits should use `run_in_background: true` with `jobs` / `monitor`.
+   - For foreground calls, when `params.timeout` is a positive finite number `>= 60_000`, treat it as milliseconds (`Math.max(1, Math.round(timeout / 1000))`) so `2400000` becomes `2400 s` instead of overflowing `setTimeout`.
+   - When `!params.run_in_background`, clamp normalized `timeout` to `[1, MAX_FOREGROUND_TIMEOUT_SECONDS]` (leaving omitted and zero `timeout` untouched so upstream's 120 s default still governs normal commands). If the command auto-backgrounds after clamping, append one note to the text block telling the model the foreground ceiling was `300s` and future long waits should use `run_in_background: true` with `jobs` / `monitor`.
+   - Replace `Blocked: sleep` guidance with options for background jobs or monitoring.
    - Replace the unwrapped foreground-loop nudge in `bash`'s `promptGuidelines` with explicit guidance: never pass `timeout > 300` on foreground `bash`; use `run_in_background: true` + `jobs action='attach'` or `monitor` for long builds, CI waits, or polling loops.
 2. **Guard `execute` in `src/core/tools.ts` (`boundedCommand`):** In `src/core/tools.ts:45-54`, apply the same millisecond normalization (`>= 60_000` -> seconds) and clamp `<= 2_147_483` (max safe 32-bit `setTimeout` seconds) so `execute` cannot overflow either.
 3. **Fix `scripts/ux-kpi.mjs` and add `long_fg_bash` KPI:**
    - At `scripts/ux-kpi.mjs:257-260`, read `readdirSync(sessions, { withFileTypes: true })` and skip any entry where `!entry.isDirectory()`.
-   - Record in `sessionCalls` whether a foreground `bash` call carried `timeout > 300` (excluding `run_in_background: true`), and add `{ id: "long_fg_bash", label: "Foreground bash >300s", unit: "count", target: 0 }` to `KPIS` (`scripts/ux-kpi.mjs:25-34`) and `docs/benchmarks/ux-kpis.md`.
+   - Record in `sessionCalls` whether a foreground `bash` call requested more than 300 seconds after unit normalization (excluding `run_in_background: true`), and add `{ id: "long_fg_bash", label: "Foreground bash >300s", unit: "count", target: 0 }` to `KPIS` (`scripts/ux-kpi.mjs:25-34`) and `docs/benchmarks/ux-kpis.md`.
 
 ## Non-Goals
 
@@ -51,11 +52,11 @@ flowchart TD
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: Foreground `bash` with `timeout: 4200` forwards `timeout: 300` to upstream `execute`. — proof: `corepack pnpm vitest run tests/cli/background.spec.ts` — Evidence: pending.
-- [ ] AC-2 [local]: Millisecond-scale `timeout: 2400000` normalizes to seconds on both foreground `bash` (clamped to `300`) and `execute` (`2400`) without 32-bit timer overflow. — proof: `corepack pnpm vitest run tests/cli/background.spec.ts tests/cli-bootstrap.spec.ts` — Evidence: pending.
-- [ ] AC-3 [local]: `bash` with `run_in_background: true` passes `params` through without foreground timeout clamping. — proof: `corepack pnpm vitest run tests/cli/background.spec.ts` — Evidence: pending.
-- [ ] AC-4 [local]: `loadSources` skips non-directory entries such as `.pi-subagents-fork-cleanup` under `sessions/` and computes `long_fg_bash`. — proof: `corepack pnpm vitest run tests/ux-kpi.test.ts` — Evidence: pending.
-- [ ] AC-5 [local]: `pnpm kpi` exits 0 against live `~/.pi/agent/sessions/` and prints the `long_fg_bash` row. — proof: `corepack pnpm kpi` — Evidence: pending.
+- [x] AC-1 [local]: Foreground `bash` with `timeout: 4200` forwards `timeout: 300` to upstream `execute`. — proof: `pnpm vitest run tests/cli/background.spec.ts` — Evidence: Adapter regression initially forwarded 4200, then forwarded 300. Focused background/bootstrap suites passed (71 tests across three files).
+- [x] AC-2 [local]: Millisecond-scale `timeout: 2400000` normalizes to seconds on both foreground `bash` (clamped to `300`) and `execute` (`2400`) without 32-bit timer overflow. — proof: `pnpm vitest run tests/cli/background.spec.ts tests/cli-bootstrap.spec.ts` — Evidence: Foreground 2,400,000 forwarded as 300 and execute forwarded 2400. Execute also clamps at 2,147,483. Red reproduced both unnormalized values before the fix.
+- [x] AC-3 [local]: `bash` with `run_in_background: true` passes `params` through without foreground timeout clamping. — proof: `pnpm vitest run tests/cli/background.spec.ts` — Evidence: Explicit background arguments passed through unchanged, including 2,400,000. Upstream starts the job before consulting the foreground timer.
+- [x] AC-4 [local]: `loadSources` skips non-directory entries such as `.pi-subagents-fork-cleanup` under `sessions/` and computes `long_fg_bash`. — proof: `pnpm vitest run tests/ux-kpi.test.ts` — Evidence: Fixture reproduced ENOTDIR and missing KPI before the fix. Both regressions passed with the KPI suite (10 tests).
+- [x] AC-5 [local]: `pnpm kpi` exits 0 against live `~/.pi/agent/sessions/` and prints the `long_fg_bash` row. — proof: `pnpm kpi` — Evidence: Live pnpm kpi exited 0 and printed Foreground bash >300s with 9,226 historical calls in the 30-day window.
 
 ## Integration Ledger
 
@@ -68,19 +69,25 @@ flowchart TD
 ## Execution Phases
 
 #### Phase 1: Clamp foreground `bash` and normalize millisecond timeouts
-**Status:** NOT STARTED
-**Files:** `src/cli/background.ts` (`boundForegroundTimeout`, updated `promptGuidelines`), `src/core/tools.ts` (`boundedCommand`), `tests/cli/background.spec.ts`
+**Status:** DONE
+**Files:** `src/cli/background.ts` (`boundForegroundTimeout`, updated `promptGuidelines`), `src/core/tools.ts` (`boundedCommand`), `tests/cli/background.spec.ts`, `tests/cli-bootstrap.spec.ts`
 **Implementation:** Write failing unit tests in `tests/cli/background.spec.ts` for `timeout: 4200` clamping, `timeout: 2400000` millisecond normalization, `run_in_background: true` pass-through, and clamped auto-background note appending. Implement `normalizeTimeoutSeconds` + `boundForegroundTimeout` in `src/cli/background.ts` and compose it at line 135; apply millisecond normalization and `<= 2_147_483` cap in `src/core/tools.ts:45-54`.
-- [ ] Phase 1 outcome verified (foreground `bash` clamped to 300 s, millisecond timeouts normalized, `run_in_background` untouched) — proof: `corepack pnpm vitest run tests/cli/background.spec.ts` — covers AC-1, AC-2, AC-3.
+- [x] Phase 1 outcome verified (foreground `bash` clamped to 300 s, millisecond timeouts normalized, `run_in_background` untouched) — proof: `pnpm vitest run tests/cli/background.spec.ts` — covers AC-1, AC-2, AC-3.
 
 #### Phase 2: Fix `pnpm kpi` `ENOTDIR` crash and track `long_fg_bash`
-**Status:** NOT STARTED
+**Status:** DONE
 **Files:** `scripts/ux-kpi.mjs`, `tests/ux-kpi.test.ts`, `docs/benchmarks/ux-kpis.md`
 **Implementation:** Write a failing test in `tests/ux-kpi.test.ts` placing a regular file inside a fixture `sessions/` directory and asserting `loadSources` skips it while counting foreground `bash` calls with `timeout > 300` in `long_fg_bash`. Update `scripts/ux-kpi.mjs` (`KPIS`, `sessionCalls`, `kpiValue`, `loadSources`) and add the row to `docs/benchmarks/ux-kpis.md`.
-- [ ] Phase 2 outcome verified (`loadSources` skips non-directories, `pnpm kpi` runs cleanly on live `~/.pi/agent/sessions/`) — proof: `corepack pnpm vitest run tests/ux-kpi.test.ts && corepack pnpm kpi` — covers AC-4, AC-5.
+- [x] Phase 2 outcome verified (`loadSources` skips non-directories, `pnpm kpi` runs cleanly on live `~/.pi/agent/sessions/`) — proof: `pnpm vitest run tests/ux-kpi.test.ts && pnpm kpi` — covers AC-4, AC-5.
 
 #### Phase 3: Regression verification
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Files:** none
 **Implementation:** Build extensions and run the full test, typecheck, and lint gates.
-- [ ] Phase 3 outcome verified (no regressions across test, typecheck, lint, or build) — proof: `corepack pnpm build && corepack pnpm test && corepack pnpm typecheck && corepack pnpm lint` — covers AC-1 to AC-5.
+- [ ] Phase 3 outcome verified (no regressions across test, typecheck, lint, or build) — proof: `pnpm build && pnpm test && pnpm typecheck && pnpm lint` — covers AC-1 to AC-5.
+
+## Verification
+
+GitHub Actions run 47016899688 passed pnpm build, pnpm typecheck, pnpm lint, and pnpm test at 3704190. Locally, the full suite reproduced 34 failures also present on main. Three additional failures in CLI trust and LSP passed when those suites were rerun separately (8/8).
+
+Opus 5.5 high flagged the zero timeout, the blocked-sleep message, the test fixture for timeout advice, and the KPI units. Four new assertions failed before the changes. The three affected suites then passed 79 tests. The live KPI covers a rolling 30-day scan across all session directories. Its count is distinct from F1’s selected 18-day sample. A separate scan found 9,226 distinct qualifying tool-call IDs in that rolling window.

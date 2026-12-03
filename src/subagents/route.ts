@@ -36,7 +36,7 @@ export interface SubagentRoutingDeps {
 
 const GUESSED_PROVIDERS = new Set(["anthropic", "claude-cli", "opencode-go", "codex"]);
 
-function normalizeExplicitModel(input: string, config: LeanPiConfig, registry: Pick<ModelRegistry, "find">, asyncChild: boolean): { model?: string; reason?: string } {
+function normalizeExplicitModel(input: string, config: LeanPiConfig, registry: Pick<ModelRegistry, "find">): { model?: string; reason?: string } {
 	const slash = input.indexOf("/");
 	const provider = input.slice(0, slash);
 	if (slash < 0 || !GUESSED_PROVIDERS.has(provider)) return {};
@@ -51,7 +51,7 @@ function normalizeExplicitModel(input: string, config: LeanPiConfig, registry: P
 		const ref = config.models[role];
 		if (!ref) continue;
 		const backend = config.backends[ref.backend];
-		if (!backend || backend.enabled === false || (asyncChild && backend.type === "external_harness")) continue;
+		if (!backend || backend.enabled === false) continue;
 		const actualProvider = piProviderFor({ ...ref, type: backend.type });
 		if (registry.find(actualProvider, ref.model)) configured.set(`${actualProvider}/${ref.model}`, backend.type === "external_harness" ? learned[ref.model]?.id ?? ref.model : ref.model);
 	}
@@ -75,16 +75,17 @@ export function registerSubagentRouting(pi: Pick<ExtensionAPI, "on">, deps: Suba
 				if (alias.reason) return { block: true, reason: alias.reason };
 				if (alias.name) input.agent = alias.name;
 			}
+			if (input.async === true) return; // The child process owns its model registry.
 			const agent = typeof input.agent === "string" ? input.agent : "child";
 			// An external runner has no child registry. It handles its own model settings.
 			if ((await agentRunner(cwd, agent, scope, ctx.model?.provider, projectTrusted)) !== "native") return;
 			if (typeof input.model === "string") {
-				const normalized = normalizeExplicitModel(input.model, deps.config, ctx.modelRegistry, input.async === true);
+				const normalized = normalizeExplicitModel(input.model, deps.config, ctx.modelRegistry);
 				if (normalized.reason) return { block: true, reason: normalized.reason };
 				if (normalized.model) input.model = normalized.model;
 				return;
 			}
-			if (input.model !== undefined || input.async === true || routePins().model !== undefined || ownsExecutionLoop(deps.config)) return;
+			if (input.model !== undefined || routePins().model !== undefined || ownsExecutionLoop(deps.config)) return;
 			const { complexity } = await classifyExecution({ client: deps.client, request: input.task, packet: scoutTask(deps.cwd, input.task), config: deps.config });
 			const role = matrixDefault(false, complexity, "R0").executor_class;
 			const ref = resolveRole(deps.config, role);

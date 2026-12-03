@@ -555,6 +555,8 @@ The router MAY deviate from this matrix based on:
 
 **FR-153 — SHOULD:** Route each `subagent` child through the same matrix: classify the handed-off task, resolve its executor class to a native model, and pass `provider/id:effort` as the call's `model` unless the call names one, runs async, or a manual `/model` pin is active. The operator sees the pick at dispatch. (PRD-049)
 
+**FR-155 — SHOULD:** Match common subagent aliases within the current scope and repair invalid model provider prefixes for synchronous children when a configured match is unambiguous. Accept 1-based todo insertion IDs and repeat completion without changing state. Prefer built-in read and search for file inspection when available. (PRD-071)
+
 ---
 
 # 15. Capability Disclosure
@@ -1981,8 +1983,6 @@ High-consequence actions require higher confidence thresholds.
 **FR-154 — SHOULD:** Bundle `pi-web-search` on the cheapest search-capable model of a login the user already holds, and `pi-context-view` as `/context-view` so `/context` keeps one owner. (PRD-059)
 
 ---
-
-**Subagent and todo input recovery (PRD-071) — SHOULD:** Match common subagent aliases to agents in the current scope, preserve exact selectors, and repair invalid provider prefixes when a configured model provides an unambiguous match. Accept 1-based todo insertion IDs and repeat completion without changing state. Prefer the built-in read and search tools for file inspection.
 
 # 52. Cost Telemetry
 

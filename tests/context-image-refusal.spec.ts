@@ -30,10 +30,11 @@ describe("a provider that refuses image input", () => {
 		try {
 			await app.session.prompt("what is in this screenshot?", { images: [{ type: "image", data: PIXEL, mimeType: "image/png" }] });
 			expect(app.session.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
-			// Pi's own auto-retry resends the refused request first; settlement then drops the image.
-			const sent = stub.requests.map((request) => hasImage(request.body));
-			expect(sent.at(-1)).toBe(false);
-			expect(sent.slice(0, -1).every(Boolean)).toBe(true);
+			// The gateway's generic wrapper must not trigger Pi's transient backoff.
+			expect(stub.requests.map((request) => hasImage(request.body))).toEqual([true, false]);
+			const refused = app.session.sessionManager.getEntries().find((entry) => entry.type === "message" &&
+				entry.message.role === "assistant" && entry.message.stopReason === "error");
+			expect(refused).toMatchObject({ message: { errorMessage: expect.stringContaining("image input is not available on this engine (request_id: gw-test)") } });
 			expect(JSON.stringify(stub.requests.at(-1)!.body.messages)).toContain("refused image input");
 			// The next prompt goes out without the image too: the edit is durable.
 			const before = stub.requests.length;

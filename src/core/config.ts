@@ -386,7 +386,7 @@ export const DEFAULT_CONTEXT_CONFIG: LeanPiConfig["context"] = {
 	image_keep_recent: 2,
 };
 
-function parseContext(raw: unknown): LeanPiConfig["context"] {
+export function parseContext(raw: unknown): LeanPiConfig["context"] {
 	const record = raw === undefined ? {} : asRecord(raw, "context");
 	const number = (key: keyof LeanPiConfig["context"]): number => {
 		const value = record[key];

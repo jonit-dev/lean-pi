@@ -5,13 +5,22 @@
  * a screenshot read on one engine is refused later by another with
  * `image input is not available on this engine`. Every image stays in context, so
  * each retry and each later prompt fails the same way and the session is dead
- * until restart (seen twice in one project on 2026-11-04). Pi does not retry a
- * 400. At settlement the images in context become a text note, durably, through
- * context edits, the failed attempt is omitted, and the request runs again.
+ * until restart (seen twice in one project on 2026-11-04). The gateway's generic
+ * wrapper can trigger Pi's transient backoff even for this permanent refusal.
+ * At settlement, context edits replace the images with a note and omit the
+ * failed response so the request can run again.
  */
-import type { AgentBeforeSettleEvent, BoundaryResult, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AgentBeforeSettleEvent, BoundaryResult, ExtensionContext, MessageEndEvent, MessageEndEventResult } from "@earendil-works/pi-coding-agent";
 
 const REFUSED = /image input is not available|does not support image|image input is not supported|image_url is not supported/i;
+
+/** Leave the specific refusal and request ID available to the operator and settlement hook. */
+export function normalizeImageRefusal(event: MessageEndEvent): MessageEndEventResult | undefined {
+	const { message } = event;
+	if (message.role !== "assistant" || message.stopReason !== "error" || !message.errorMessage || !REFUSED.test(message.errorMessage)) return;
+	const errorMessage = message.errorMessage.replace(/\bupstream request failed:\s*/i, "");
+	if (errorMessage !== message.errorMessage) return { message: { ...message, errorMessage } };
+}
 
 const NOTE = "[image removed: this model endpoint refused image input]";
 

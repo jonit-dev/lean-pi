@@ -80,27 +80,36 @@ export interface McpRequestDeps {
 	config: LeanPiConfig;
 	cwd: string;
 	client?: JevSelector;
+	ready?: () => Promise<void>;
 	maxTools?: number;
 }
 
 /** Discover one schema while keeping the startup tool definitions fixed. */
 export function mcpRequestDefinition(deps: McpRequestDeps): ToolDefinition {
-	const catalog = deps.catalog();
-	const eligible = !deps.client || deps.client.getMode?.() === "disabled" ? new Set(fallbackServers(catalog)) : undefined;
-	const rows = catalog.tools
-		.filter((record) => eligible === undefined || eligible.has(record.server))
-		.map((record) => `- ${mcpToolId(record.server, record.tool)}: ${record.summary.split("\n")[0]!.slice(0, 100)}`);
-	const bundled = catalog.entries.filter((entry) => entry.bundled && entry.enabled).map((entry) => entry.name);
+	let description: string | undefined;
 	return {
 		name: MCP_REQUEST_TOOL_NAME,
 		label: MCP_REQUEST_TOOL_NAME,
-		description: [
-			"Get the input schema for one MCP tool. Give its exact name (server/tool), or describe what you need. Then invoke it with mcp_call.",
-			...(bundled.length > 0 ? [`Browser automation and debugging servers: ${bundled.join(", ")}. Ask for a server by name to list its tools.`] : []),
-			...(rows.length > 0 ? ["Available at startup:", ...rows] : []),
-		].join("\n"),
+		get description(): string {
+			if (description !== undefined) return description;
+			// Capture the catalog when Pi first reads the tool. JEV-off startup has
+			// discovered its direct set by then, and later refreshes cannot change it.
+			const catalog = deps.catalog();
+			const eligible = !deps.client || deps.client.getMode?.() === "disabled" ? new Set(fallbackServers(catalog)) : undefined;
+			const rows = catalog.tools
+				.filter((record) => eligible === undefined || eligible.has(record.server))
+				.map((record) => `- ${mcpToolId(record.server, record.tool)}: ${record.summary.split("\n")[0]!.slice(0, 100)}`);
+			const bundled = catalog.entries.filter((entry) => entry.bundled && entry.enabled).map((entry) => entry.name);
+			description = [
+				"Get the input schema for one MCP tool. Give its exact name (server/tool), or describe what you need. Then invoke it with mcp_call.",
+				...(bundled.length > 0 ? [`Browser automation and debugging servers: ${bundled.join(", ")}. Ask for a server by name to list its tools.`] : []),
+				...(rows.length > 0 ? ["Available at startup:", ...rows] : []),
+			].join("\n");
+			return description;
+		},
 		parameters: Type.Object({ query: Type.String({ description: "What capability you need, in one sentence." }) }),
 		execute: async (_id: string, params: Record<string, unknown>): Promise<AgentToolResult<unknown>> => {
+			await deps.ready?.();
 			const query = typeof params.query === "string" ? params.query : "";
 			const admission = await requestCapability({
 				query,
@@ -132,11 +141,11 @@ export function mcpRequestDefinition(deps: McpRequestDeps): ToolDefinition {
 	} as unknown as ToolDefinition;
 }
 
-export function mcpCallDefinition(deps: Pick<McpRequestDeps, "pool" | "catalog" | "client">): ToolDefinition {
+export function mcpCallDefinition(deps: Pick<McpRequestDeps, "pool" | "catalog" | "client" | "ready">): ToolDefinition {
 	const parameters = Type.Object({
 		server: Type.String({ minLength: 1 }),
 		tool: Type.String({ minLength: 1 }),
-		arguments: Type.Record(Type.String(), Type.Unknown()),
+		arguments: Type.Object({}, { additionalProperties: true }),
 	});
 	return {
 		name: MCP_CALL_TOOL_NAME,
@@ -144,6 +153,7 @@ export function mcpCallDefinition(deps: Pick<McpRequestDeps, "pool" | "catalog" 
 		description: "Invoke an MCP tool with its server name, tool name and arguments object. Use mcp_request to get the tool's input schema.",
 		parameters,
 		execute: async (_id, { server, tool, arguments: args }) => {
+			await deps.ready?.();
 			const catalog = deps.catalog();
 			const entry = catalog.entries.find((entry) => entry.name === server && entry.enabled);
 			const fallback = !deps.client || deps.client.getMode?.() === "disabled";
@@ -155,7 +165,7 @@ export function mcpCallDefinition(deps: Pick<McpRequestDeps, "pool" | "catalog" 
 			) {
 				throw new Error(`MCP tool ${server}/${tool} is unavailable. Use mcp_request to discover available tools.`);
 			}
-			return executeMcpTool(deps.pool, server, tool, args);
+			return executeMcpTool(deps.pool, server, tool, args as Record<string, unknown>);
 		},
 	} as ToolDefinition<typeof parameters>;
 }

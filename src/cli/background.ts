@@ -75,30 +75,44 @@ function reportEmptyOutput(tool: BackgroundTool): BackgroundTool {
 	};
 }
 
-function boundForegroundTimeout(tool: BackgroundTool): BackgroundTool {
+function builtinToolsDisabled(argv: readonly string[]): boolean {
+	return argv.includes("--no-builtin-tools") || argv.includes("-nbt");
+}
+
+function boundForegroundTimeout(tool: BackgroundTool, argv: readonly string[]): BackgroundTool {
 	const execute = tool.execute;
 	if (execute === undefined) return tool;
 	return {
 		...tool,
 		promptGuidelines: [
 			...(tool.promptGuidelines ?? []).filter((guideline) => !guideline.includes("poll with an `until` loop")),
-			SEARCH_PREFERENCE,
-			READ_PREFERENCE,
+			...(builtinToolsDisabled(argv) ? [] : [SEARCH_PREFERENCE, READ_PREFERENCE]),
 			"Keep foreground bash timeouts at or below 300 seconds. For long builds, CI waits, or polls, use run_in_background: true with jobs action='attach', or use monitor.",
 		],
 		async execute(...args: unknown[]): Promise<BackgroundToolResult> {
 			const params = args[1] as { timeout?: number; run_in_background?: boolean } | undefined;
 			const supplied = params?.timeout;
-			if (typeof supplied !== "number" || !Number.isFinite(supplied)) return execute.apply(tool, args);
-			const seconds = normalizeTimeoutSeconds(supplied);
 			const foreground = params?.run_in_background !== true;
-			const timeout = foreground ? Math.max(1, Math.min(seconds, MAX_FOREGROUND_TIMEOUT_SECONDS)) : seconds;
-			if (timeout !== supplied) args[1] = { ...params, timeout };
-			const result = await execute.apply(tool, args);
-			if (!foreground || seconds <= MAX_FOREGROUND_TIMEOUT_SECONDS) return result;
+			const timeout = foreground && typeof supplied === "number" && Number.isFinite(supplied) && supplied > 0
+				? normalizeTimeoutSeconds(supplied)
+				: undefined;
+			if (timeout !== undefined && (timeout < 1 || timeout > MAX_FOREGROUND_TIMEOUT_SECONDS || timeout !== supplied)) {
+				args[1] = { ...params, timeout: Math.max(1, Math.min(timeout, MAX_FOREGROUND_TIMEOUT_SECONDS)) };
+			}
+			let result: BackgroundToolResult;
+			try {
+				result = await execute.apply(tool, args);
+			} catch (error) {
+				if (error instanceof Error && error.message.startsWith("Blocked: sleep")) {
+					const blocked = error.message.split(". A fixed")[0];
+					throw new Error(blocked + ". For long waits, use run_in_background: true with jobs action='attach', or use monitor.", { cause: error });
+				}
+				throw error;
+			}
+			if (timeout === undefined || timeout <= MAX_FOREGROUND_TIMEOUT_SECONDS) return result;
 			return {
 				...result,
-				content: result.content?.map((block) => block.type === "text" && block.text?.includes("(auto-backgrounded after 300s;")
+				content: result.content?.map((block) => block.type === "text" && block.text && /^Process backgrounded as \S+ \(auto-backgrounded after 300s\b/.test(block.text)
 					? { ...block, text: block.text + "\nForeground bash is capped at 300s. For long waits, use run_in_background: true with jobs or monitor." }
 					: block),
 			};
@@ -140,7 +154,7 @@ function steerWithoutAbort(handler: InputHandler, steering: { on: boolean }): In
 	};
 }
 
-export function backgroundTasksAdapter(bundled: (pi: BackgroundPi) => void): (pi: BackgroundPi) => void {
+export function backgroundTasksAdapter(bundled: (pi: BackgroundPi) => void, argv: readonly string[] = process.argv): (pi: BackgroundPi) => void {
 	return (pi: BackgroundPi) => {
 		let bash: BackgroundTool | undefined;
 		const steering = { on: false };
@@ -166,7 +180,7 @@ export function backgroundTasksAdapter(bundled: (pi: BackgroundPi) => void): (pi
 		});
 		bundled(proxy);
 		pi.on("session_start", async () => {
-			if (bash !== undefined) pi.registerTool({ ...boundForegroundTimeout(reportEmptyOutput(bash)), ...compactBashRow() });
+			if (bash !== undefined) pi.registerTool({ ...boundForegroundTimeout(reportEmptyOutput(bash), argv), ...compactBashRow() });
 		});
 	};
 }
@@ -196,10 +210,10 @@ function compactBashRow(): Row | undefined {
  */
 function withPromptText(tool: BackgroundTool, argv: readonly string[]): BackgroundTool {
 	// A `--no-builtin-tools` turn (Studio's plan turn) keeps them out of the prompt.
-	if (argv.includes("--no-builtin-tools") || argv.includes("-nbt")) return tool;
-	if (!YIELDED_TOOL_NAMES.includes(tool.name)) return tool;
+	if (builtinToolsDisabled(argv)) return tool;
+	if (!YIELDED_TOOL_NAMES.includes(tool.name) || tool.promptSnippet) return tool;
 	const own = baselineToolDefinitions(process.cwd()).find((definition) => definition.name === tool.name);
-	return { ...tool, promptSnippet: tool.promptSnippet ?? own?.promptSnippet, promptGuidelines: [...new Set([...(tool.promptGuidelines ?? []), ...(own?.promptGuidelines ?? [])])] };
+	return { ...tool, promptSnippet: own?.promptSnippet, promptGuidelines: own?.promptGuidelines };
 }
 
 /** Runs `pi-claude-code-ui` unchanged, keeping a copy of its `bash` row. */

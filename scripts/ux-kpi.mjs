@@ -142,12 +142,15 @@ export function sessionCalls(rows, cwd) {
 		for (const part of content) {
 			if (part?.type !== "toolCall") continue;
 			const args = part.arguments;
+			const timeout = args?.timeout;
+			// Match normalizeTimeoutSeconds before measuring the requested foreground wait.
+			const seconds = Number.isFinite(timeout) ? (timeout >= 60_000 ? Math.round(timeout / 1000) : timeout) : 0;
 			const command = SHELL_TOOLS.has(part.name) && typeof args?.command === "string" ? args.command : undefined;
 			tools.push({
 				readOnly: READ_ONLY_TOOLS.has(part.name) || (command !== undefined && READ_ONLY_COMMANDS.test(command.replace(CD_PREFIX, ""))),
 				shell: SHELL_TOOLS.has(part.name),
 				redundantCd: command !== undefined && cdsInto(command, cwd),
-				longForegroundBash: part.name === "bash" && typeof args?.timeout === "number" && args.timeout > 300 && args.run_in_background !== true,
+				longForegroundBash: part.name === "bash" && seconds > 300 && args.run_in_background !== true,
 			});
 		}
 		if (tools.length > 0) calls.push({ t: Date.parse(row.timestamp), tools });

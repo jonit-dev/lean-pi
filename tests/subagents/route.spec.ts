@@ -73,6 +73,12 @@ describe("subagent model routing (PRD-049)", () => {
 		expect((await fire({ agent: "worker", task: "review the README", model: `${guess}/m-strong:high` })).model).toBe("local/m-strong:high");
 	});
 
+	it("leaves an async child's explicit provider resolution to the child registry", async () => {
+		const { fire } = setup((provider) => provider === "local");
+		const input = await fire({ agent: "worker", task: "review the README", model: "anthropic/m-strong:high", async: true });
+		expect(input.model).toBe("anthropic/m-strong:high");
+	});
+
 	it("preserves an agent already configured under a guessed name", async () => {
 		const agents = ["plan", "oracle"].map((name) => ({ name }));
 		setAgentDiscovery(async () => ({

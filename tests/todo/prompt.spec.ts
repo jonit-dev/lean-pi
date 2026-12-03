@@ -125,6 +125,18 @@ describe("the executor's todo_update tool", () => {
 		expect(todoWidget(itemsOf(state))?.join("\n")).toContain("✔");
 	});
 
+	it("accepts repeated completion through the tool without changing the remaining work", async () => {
+		const state: TodoCarrier = {};
+		createTodoList(state).add("first");
+		createTodoList(state).add("second");
+		const tool = todoUpdateToolDefinition({ state });
+		const complete = (callId: string) => tool.execute(callId, { id: "1", status: "done" }, undefined, undefined, undefined as never);
+		expect((await complete("first")).isError).toBeFalsy();
+		const completed = structuredClone(itemsOf(state));
+		expect((await complete("repeat")).isError).toBeFalsy();
+		expect(itemsOf(state)).toEqual(completed);
+	});
+
 	it("still refuses to complete a derived item the proof gate has not passed", async () => {
 		const state: TodoCarrier = {};
 		createTodoList(state).add("AC-3", { criterion: "AC-3" });

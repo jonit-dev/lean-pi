@@ -1,11 +1,11 @@
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { boundedCommand } from "../src/core/tools.js";
 /**
  * The two questions `leanpi` answers before Pi exists: what may this run use,
  * and is the control plane there. Both were real failures — a user running the
  * command outside this repository got "no model roles configured", and a
  * session with no JEV key ran heuristics while reporting itself as LeanPi.
  */
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { boundedCommand } from "../src/core/tools.js";
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1284,17 +1284,19 @@ describe("a credential the config names and the shell does not have", () => {
 	});
 });
 
-it.each([[2_400_000, 2400], [Number.MAX_VALUE, 2_147_483], [undefined, 900]])(
-	"bounds execute timeout %s to %s seconds",
-	async (timeout, expected) => {
-		const received: unknown[] = [];
-		const tool = boundedCommand({
-			execute: async (_id, params) => {
-				received.push(params);
-				return { content: [], details: undefined };
-			},
-		} as ToolDefinition);
-		await tool.execute("call", { command: "true", timeout }, undefined, undefined, {} as never);
-		expect(received).toEqual([{ command: "true", timeout: expected }]);
-	},
-);
+describe("execute timeout bound", () => {
+	it.each([[2_400_000, 2400], [Number.MAX_VALUE, 2_147_483], [undefined, 900]])(
+		"bounds execute timeout %s to %s seconds",
+		async (timeout, expected) => {
+			const received: unknown[] = [];
+			const tool = boundedCommand({
+				execute: async (_id, params) => {
+					received.push(params);
+					return { content: [], details: undefined };
+				},
+			} as ToolDefinition);
+			await tool.execute("call", { command: "true", timeout }, undefined, undefined, {} as never);
+			expect(received).toEqual([{ command: "true", timeout: expected }]);
+		},
+	);
+});

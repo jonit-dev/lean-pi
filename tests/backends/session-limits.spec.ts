@@ -34,6 +34,8 @@ describe("classifyAssistantFailure", () => {
 		["Account quota exceeded", "quota"],
 		["HTTP 429", "transient_rate_limit"],
 		['{"type":"rate_limit_error"}', "transient_rate_limit"],
+		["HTTP 429: free tier rate limit exceeded", "transient_rate_limit"],
+		['403: {"type":"rate_limit_error"}', "transient_rate_limit"],
 	])("PRD-068 AC-2 — classifies %s as %s", (errorMessage, kind) => {
 		expect(classifyAssistantFailure({ stopReason: "error", errorMessage })?.kind).toBe(kind);
 	});

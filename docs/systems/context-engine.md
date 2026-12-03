@@ -50,8 +50,11 @@ artifact reference alone. The original binary file is under
 At settlement, more than `context.image_max_live` (8) live images or
 `context.image_total_max_bytes` (4 MiB of base64) triggers one batch of
 context edits. The batch keeps the newest `context.image_keep_recent`
-images (2), even if those images alone exceed the byte watermark. The
-edits preserve text and artifact references. User attachments are
+images (2). If those newest images alone exceed the byte watermark, the
+same byte watermark applies to the older images, and the count trigger
+still applies to all live images. A single turn can exceed these
+watermarks while receiving tool results. The settlement edits preserve
+text and artifact references. User attachments are
 unmodified at admission, and the original session entries remain
 available after their older images leave model context.
 

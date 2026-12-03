@@ -8,8 +8,9 @@
  * the assertions are made on the marker file it writes at startup and the call
  * log it appends to.
  */
-import { writeFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearLanes, grantTrust, type LeanPiSession } from "../../src/index.js";
 import { nativeBackend, bootSession, tempDir, toolNamesOf, writeConfig } from "../helpers/fixtures.js";
@@ -150,9 +151,11 @@ describe("MCP dispatch and startup compatibility", () => {
 		expect(tools).toEqual(expect.arrayContaining(["read", "search", "edit", "write", "execute"]));
 	});
 
-	it("AC-3: a denied mcp scope blocks the call and never spawns the server", async () => {
+	it.each(["default", "tool"] as const)("an MCP %s denial blocks dispatch even when shell is allowed", async (kind) => {
 		const f = await fixture();
-		seedUserPermissions(f.env, { defaults: { mcp: "allow", shell: "allow" }, rules: [["mcp:stub/echo", "deny"]] });
+		seedUserPermissions(f.env, kind === "default"
+			? { defaults: { mcp: "deny", shell: "allow" } }
+			: { defaults: { mcp: "allow", shell: "allow" }, rules: [["mcp:stub/echo", "deny"]] });
 		const session = await f.boot();
 		closers.push(() => session.session.dispose());
 
@@ -222,7 +225,7 @@ describe("MCP dispatch and startup compatibility", () => {
 			return { servers, backend, session };
 		}
 
-		it("offers the tool the request names, even from the last-sorted server", async () => {
+		it("discovers and dispatches a tool beyond the direct startup cap", async () => {
 			const f = await many(drive([
 				call("mcp_request", { query: "zz/zeta_probe" }),
 				call("mcp_call", { server: "zz", tool: "zeta_probe", arguments: { sentinel_zz_zeta_probe: "hi" } }),
@@ -270,11 +273,31 @@ describe("MCP dispatch and startup compatibility", () => {
 		expect(reports).toHaveLength(1);
 	});
 
-	it("loads both bundled browser tools on demand without any MCP config", async () => {
+	it("boots the native tool surface while a cold project server is still discovering", async () => {
+		const f = await fixture({ cold: true });
+		const marker = join(f.cwd, "discovery.pid");
+		const script = `require("node:fs").writeFileSync(${JSON.stringify(marker)}, String(process.pid)); process.stdin.resume();`;
+		writeFileSync(join(f.cwd, ".mcp.json"), JSON.stringify({ mcpServers: { waiting: { command: process.execPath, args: ["-e", script] } } }));
+		grantTrust(f.cwd, f.env);
+		const boot = f.boot(drive([]));
+		try {
+			const started = await Promise.race([boot, delay(8_000, null, { ref: false })]);
+			expect(started?.session.getActiveToolNames()).toEqual(expect.arrayContaining(["mcp_request", "mcp_call"]));
+			await expect.poll(() => existsSync(marker)).toBe(true);
+		} finally {
+			if (existsSync(marker)) process.kill(Number(readFileSync(marker, "utf8")));
+			const session = await boot;
+			await session.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+			session.session.dispose();
+		}
+	});
+
+	it("discovers both bundled browser servers and dispatches a Playwright tool", async () => {
 		const cwd = tempDir("leanpi-no-mcp-");
 		const env = mcpEnv(tempHome());
 		const backend = await startStubBackend(drive([
-			call("mcp_request", { query: "playwright/browser_navigate" }),
+			call("mcp_request", { query: "playwright/browser_close" }),
+			call("mcp_call", { server: "playwright", tool: "browser_close", arguments: {} }),
 			call("mcp_request", { query: "chrome-devtools/new_page" }),
 		]));
 		const jev = await startStubJev([mcpResponder({ any: false })]);
@@ -291,11 +314,18 @@ describe("MCP dispatch and startup compatibility", () => {
 		await session.session.prompt("open a page and inspect it");
 		const initialTools = toolNamesOf(backend.requests[0]!.body);
 		expect(initialTools).toContain("mcp_request");
+		const wire = backend.requests[0]!.body.tools as Array<{ function: { name: string; description: string; parameters: Record<string, unknown> } }>;
+		expect(wire.find((tool) => tool.function.name === "mcp_request")?.function.description).toContain("invoke it with mcp_call");
+		expect(wire.find((tool) => tool.function.name === "mcp_call")?.function.parameters).toMatchObject({
+			required: ["server", "tool", "arguments"],
+			properties: { arguments: { type: "object", additionalProperties: true } },
+		});
 		expect(initialTools.some((name) => name.startsWith("mcp__"))).toBe(false);
 		expect(activeTools(backend)).toEqual(initialTools);
 		expect(new Set(backend.requests.map(({ body }) => JSON.stringify(body.tools))).size).toBe(1);
 		const results = toolMessages(backend);
-		expect(results).toContain("browser_navigate");
+		expect(results).toContain("browser_close");
+		expect(results).toContain("No open tabs");
 		expect(results).toContain("new_page");
 		expect(results).toContain("inputSchema");
 	});
@@ -382,7 +412,11 @@ describe("PRD-069 — cache-stable MCP discovery and dispatch", () => {
 	});
 
 	it("redacts secrets echoed in a server schema before retaining the tool result", async () => {
-		const f = await fixture({ jevResponders: [mcpResponder({ capability: "tool:stub/echo" })], steps: drive([call("mcp_request", { query: "stub/echo" })]) });
+		const f = await fixture({
+			jevResponders: [mcpResponder({ capability: "tool:stub/echo" })],
+			extraConfig: { context: { artifact_threshold_bytes: 32 } },
+			steps: drive([call("mcp_request", { query: "stub/echo" })]),
+		});
 		const secret = "fixture-secret-in-schema";
 		const env = { ...f.env, TEST_API_TOKEN: secret };
 		f.allow({ defaults: { mcp: "allow" } });
@@ -397,6 +431,12 @@ describe("PRD-069 — cache-stable MCP discovery and dispatch", () => {
 		expect(toolMessages(f.backend)).toContain("redacted:TEST_API_TOKEN");
 		expect(toolMessages(f.backend)).not.toContain(secret);
 		expect(JSON.stringify(session.session.sessionManager.getBranch())).not.toContain(secret);
+		const stored = globSync(join(f.cwd, ".leanpi", "artifacts", "**", "*"), { withFileTypes: true })
+			.filter((entry) => entry.isFile())
+			.map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"))
+			.join("\n");
+		expect(stored).toContain("redacted:TEST_API_TOKEN");
+		expect(stored).not.toContain(secret);
 	});
 
 	it("validates the dispatch envelope and respects disabling a server between turns", async () => {

@@ -73,12 +73,13 @@ const AGENT_ALIASES = new Map([
 ]);
 
 export async function resolveAgentAlias(cwd: string, name: string, scope: string, provider?: string, projectTrusted?: boolean): Promise<{ name?: string; reason?: string }> {
-	const aliases = AGENT_ALIASES.get(name.trim());
+	const selector = name.trim();
+	const aliases = AGENT_ALIASES.get(selector);
 	if (!aliases) return {};
 	const api = await loader();
 	if (!api) return {};
 	const { agents } = api.discoverAgents(cwd, scope, provider, { projectTrusted });
-	const explicit = api.resolveAgentName(name, agents);
+	const explicit = api.resolveAgentName(selector, agents);
 	if (explicit.agent || explicit.error) return {};
 	for (const alias of aliases) {
 		const matched = api.resolveAgentName(alias, agents).agent;

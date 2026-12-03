@@ -10,13 +10,13 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join } from "node:path";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
-import attach, { PACKAGE_ROOT } from "../../src/index.js";
+import attach, { createLeanPiSession, PACKAGE_ROOT } from "../../src/index.js";
 import { loadConfig } from "../../src/core/config.js";
 import { compactUiAttached } from "../../src/core/tools.js";
 import { backgroundTasksAdapter, type BackgroundPi } from "../../src/cli/background.js";
 import { contextViewAdapter } from "../../src/cli/context-view.js";
 import { bundledExtensions, backgroundTasksExtension, foldCacheExtension, isInformational, launchEnv, launchPlan, packageRoot, parseLeanPiFlags, rememberPiProjectTrust, resolvePiCli, shouldCheckForUpdate, sourceCheckout, spinnerExtension, subagentCardExtension, webSearchEnv } from "../../src/cli/launch.js";
-import { bootSession, fixtureRepo, nativeBackend, tempDir, writeConfig } from "../helpers/fixtures.js";
+import { bootSession, fixtureRepo, isolateAgentDir, nativeBackend, tempDir, writeConfig } from "../helpers/fixtures.js";
 import { startStubBackend } from "../helpers/stub-backend.js";
 
 describe("PRD-068 AC-1 — Pi retry defaults", () => {
@@ -65,6 +65,25 @@ describe("PRD-068 AC-1 — Pi retry defaults", () => {
 			expect(readFileSync(settingsPath, "utf8")).toBe(custom);
 		} finally {
 			session.dispose();
+		}
+	});
+
+	it("keeps injected SDK settings in memory when the caller leaves the agent directory implicit", async () => {
+		const { cwd, agentDir } = retryProject();
+		const path = join(agentDir, "settings.json");
+		const original = '{ "quietStartup": true }\n';
+		writeFileSync(path, original);
+		const restore = isolateAgentDir(agentDir);
+		try {
+			const { session } = await createLeanPiSession({ cwd, settingsManager: SettingsManager.inMemory() });
+			try {
+				expect(session.settingsManager.getRetrySettings()).toMatchObject({ enabled: true, maxRetries: 5, baseDelayMs: 2000 });
+				expect(readFileSync(path, "utf8")).toBe(original);
+			} finally {
+				session.dispose();
+			}
+		} finally {
+			restore();
 		}
 	});
 });

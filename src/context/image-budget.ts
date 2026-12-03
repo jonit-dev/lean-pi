@@ -25,7 +25,7 @@ export async function compressToolImages(
 			maxBytes: config.image_max_bytes,
 			jpegQuality: 80,
 		}).catch(() => null);
-		if (resized?.wasResized && resized.data.length <= config.image_max_bytes) {
+		if (resized && resized.data.length <= config.image_max_bytes) {
 			result.push({ type: "image", data: resized.data, mimeType: resized.mimeType }, { type: "text", text: `[original image: ${ref}]` });
 		} else {
 			result.push({ type: "text", text: `[image exceeded the inline budget. Original: ${ref}]` });
@@ -36,7 +36,7 @@ export async function compressToolImages(
 
 /** Edit the projected history only on a watermark breach to preserve the prompt prefix between batches. */
 export function pruneImageHighWater(event: AgentBeforeSettleEvent, config: ContextConfig): ContextEditEntryDraft[] {
-	let count = 0;
+	const imageSizes: number[] = [];
 	let bytes = 0;
 	const entries = event.context.contextEntries.flatMap((entry) => {
 		const [message] = entry.messages;
@@ -46,15 +46,23 @@ export function pruneImageHighWater(event: AgentBeforeSettleEvent, config: Conte
 		for (const part of message.content) {
 			if (part.type !== "image") continue;
 			images++;
+			imageSizes.push(part.data.length);
 			bytes += part.data.length;
 		}
-		count += images;
 		return images ? [{ targetId: entry.sourceEntry.id, content: message.content }] : [];
 	});
-	if (count <= config.image_max_live && bytes <= config.image_total_max_bytes) return [];
+	const count = imageSizes.length;
+	let remaining = count - config.image_keep_recent;
+	if (remaining <= 0) return [];
+	if (count <= config.image_max_live) {
+		const maxBytes = config.image_total_max_bytes;
+		if (bytes <= maxBytes) return [];
+		const protectedBytes = imageSizes.slice(remaining).reduce((total, size) => total + size, 0);
+		// If the protected images alone exceed the watermark, apply it to older images.
+		if (protectedBytes > maxBytes && bytes - protectedBytes <= maxBytes) return [];
+	}
 
 	const edits: ContextEditEntryDraft[] = [];
-	let remaining = count - config.image_keep_recent;
 	for (const { targetId, content } of entries) {
 		if (remaining <= 0) break;
 		// Text, including admission's original artifact references, stays with the message.

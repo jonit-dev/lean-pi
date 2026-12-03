@@ -289,7 +289,7 @@ describe("PRD-070 image budgets", () => {
 		["image_max_width", 1.5],
 		["image_max_height", "128"],
 		["image_max_live", -1],
-		["image_total_max_bytes", Infinity],
+		["image_total_max_bytes", Number.MAX_SAFE_INTEGER + 1],
 		["image_keep_recent", 9],
 	])("rejects invalid %s (%s)", (key, value) => {
 		expect(() => load({ [key]: value })).toThrow(`context.${key}`);

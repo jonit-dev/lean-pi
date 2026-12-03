@@ -1,6 +1,6 @@
 # PRD-069: Cache-Stable MCP Discovery and Invocation
 
-**Status:** IMPLEMENTED · Full-suite verification pending
+**Status:** IN PROGRESS
 **Priority:** P0 — mid-loop `mcp_request` tool-list mutations caused 73 / 171 tool-loop cache busts (15.22M uncached tokens, +$2.24) plus 40 unloaded-tool errors.
 **Complexity:** 2 (MEDIUM); risk override: none.
 **Owner:** Joao
@@ -75,3 +75,5 @@ flowchart LR
 
 - Changing MCP transport timeouts or server restart recovery (owned by `PRD-061` Phase 2).
 - Auto-loading arbitrary external `mcp__*` functions into every session's top-level tool schema array.
+
+Opus 5.5 high identified unhandled setup rejection, provider schema compatibility, and missing coverage for bundled-server dispatch and artifact redaction. The routers register at startup and reuse one bounded discovery promise. JEV-enabled startup does not wait for remote schemas. JEV-disabled startup preserves its bounded direct tools. Wire-level tests compare the complete serialized tool definitions across turns. LSP may still change its own active tools when a turn selects another LSP mode.

@@ -26,7 +26,7 @@ type BundledTool = {
 const SESSION = { cwd: process.cwd(), hasUI: false, ui: {} };
 
 /** The real package's `bash`, through the adapter that attaches it. */
-async function bundledBash(): Promise<BundledTool> {
+async function bundledBash(argv: readonly string[] = process.argv): Promise<BundledTool> {
 	const bundled = (await import("pi-patty-bg-tasks/index.ts")).default as unknown as (pi: BackgroundPi) => void;
 	const tools: BundledTool[] = [];
 	const starts: Array<(event: unknown, ctx: unknown) => Promise<void>> = [];
@@ -35,7 +35,7 @@ async function bundledBash(): Promise<BundledTool> {
 		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<void>) => event === "session_start" && starts.push(handler),
 	};
 	const pi = new Proxy(raw, { get: (target, key: string) => target[key] ?? (() => undefined) });
-	backgroundTasksAdapter(bundled)(pi as unknown as BackgroundPi);
+	backgroundTasksAdapter(bundled, argv)(pi as unknown as BackgroundPi);
 	for (const start of starts) await start({}, { sessionManager: { getEntries: () => [] } });
 	const bash = tools.find((tool) => tool.name === "bash");
 	if (bash?.execute === undefined) throw new Error("the adapter registered no bash tool with an execute");
@@ -48,10 +48,11 @@ describe("foreground bash timeouts", () => {
 		[2_400_000, false, 300, true],
 		[60_000, false, 60, false],
 		[4200, true, 4200, false],
-		[2_400_000, true, 2400, false],
+		[2_400_000, true, 2_400_000, false],
+		[0, false, 0, false],
 		[undefined, false, undefined, false],
 	])("forwards %s with run_in_background=%s as %s", async (timeout, background, expected, hinted) => {
-		const upstream = vi.fn(async (_id, _params) => ({ content: [{ type: "text", text: "Job (auto-backgrounded after 300s; still running)" }] }));
+		const upstream = vi.fn(async (_id, _params) => ({ content: [{ type: "text", text: "Process backgrounded as b1 (auto-backgrounded after 300s; still running)" }] }));
 		const tools: BundledTool[] = [];
 		const starts: Array<() => Promise<void>> = [];
 		backgroundTasksAdapter((pi) => pi.registerTool({ name: "bash", execute: upstream }))({
@@ -64,6 +65,14 @@ describe("foreground bash timeouts", () => {
 		expect(upstream.mock.calls[0]?.[1]).toStrictEqual(expected === undefined ? params : { ...params, timeout: expected });
 		expect(result.content?.[0]?.text?.includes("run_in_background: true")).toBe(hinted);
 	});
+	it("guides long waits in both the tool prompt and a real blocked-sleep error", async () => {
+		const bash = await bundledBash();
+		expect(bash.promptGuidelines?.join(" ")).toContain("300 seconds");
+		expect(bash.promptGuidelines?.join(" ")).not.toContain("poll with an `until` loop");
+		await expect(bash.execute!("blocked", { command: "sleep 5" }, undefined, undefined, SESSION))
+			.rejects.toThrow(/Blocked: sleep 5.*run_in_background: true/);
+	});
+
 });
 
 describe("a command with no output (AC-4)", () => {
@@ -207,4 +216,10 @@ it("steers routine file reads and searches toward dedicated tools in both UIs", 
 	const bash = await bundledBash();
 	expect(bash.promptGuidelines?.join(" ")).toContain("Use search to find text");
 	expect(bash.promptGuidelines?.join(" ")).toContain("Use read to inspect files");
+});
+
+it("keeps unavailable read and search tools out of bash guidance in no-builtin-tools turns", async () => {
+	const bash = await bundledBash(["--print", "-nbt"]);
+	expect(bash.promptGuidelines?.join(" ")).not.toContain("Use search to find text");
+	expect(bash.promptGuidelines?.join(" ")).not.toContain("Use read to inspect files");
 });

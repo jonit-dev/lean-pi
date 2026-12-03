@@ -56,8 +56,8 @@ export function classifyAssistantFailure(message: { stopReason?: unknown; errorM
 	if (message.stopReason === "aborted" || ABORT.test(text)) return null;
 	if (message.stopReason !== "error") return null;
 	if (QUOTA.test(text)) return { kind: "quota", reason: text.trim() };
-	if (AUTH.test(text)) return { kind: "auth", reason: text.trim() };
 	if (TRANSIENT_RATE_LIMIT.test(text)) return { kind: "transient_rate_limit", reason: text.trim() };
+	if (AUTH.test(text)) return { kind: "auth", reason: text.trim() };
 	return null;
 }
 
