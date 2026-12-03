@@ -19,6 +19,7 @@ flowchart LR
 | Turns aborted | Same, `aborted` | ≤ 5% |
 | Single read-only calls | Share of tool-call messages carrying exactly one read-only call (`read`/`search`, or bash `grep`/`rg`/`sed`/`cat`/`ls`/`head`/`tail`/`find`/`wc`/`git log\|status\|diff\|show`, `cd … &&` stripped) | ≤ 60% |
 | Redundant cd in bash | Share of bash calls opening with `cd <session cwd> &&`, which the tool already runs in | ≤ 20% |
+| Foreground bash >300s | Count of `bash` calls with a logged numeric `timeout` above 300 and without `run_in_background: true` | 0 |
 | Crashes | Entries in `~/.pi/agent/crashes.json` | 0 |
 
 Targets live in `KPIS` in `scripts/ux-kpi.mjs`. Change both places together.

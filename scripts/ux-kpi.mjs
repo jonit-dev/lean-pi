@@ -30,6 +30,7 @@ export const KPIS = [
 	{ id: "abort_rate", label: "Turns aborted", unit: "%", target: 5 },
 	{ id: "single_read_only", label: "Single read-only calls", unit: "%", target: 60 },
 	{ id: "redundant_cd", label: "Redundant cd in bash", unit: "%", target: 20 },
+	{ id: "long_fg_bash", label: "Foreground bash >300s", unit: "count", target: 0 },
 	{ id: "crashes", label: "Crashes", unit: "count", target: 0 },
 ];
 
@@ -140,11 +141,13 @@ export function sessionCalls(rows, cwd) {
 		const tools = [];
 		for (const part of content) {
 			if (part?.type !== "toolCall") continue;
-			const command = SHELL_TOOLS.has(part.name) && typeof part.arguments?.command === "string" ? part.arguments.command : undefined;
+			const args = part.arguments;
+			const command = SHELL_TOOLS.has(part.name) && typeof args?.command === "string" ? args.command : undefined;
 			tools.push({
 				readOnly: READ_ONLY_TOOLS.has(part.name) || (command !== undefined && READ_ONLY_COMMANDS.test(command.replace(CD_PREFIX, ""))),
 				shell: SHELL_TOOLS.has(part.name),
 				redundantCd: command !== undefined && cdsInto(command, cwd),
+				longForegroundBash: part.name === "bash" && typeof args?.timeout === "number" && args.timeout > 300 && args.run_in_background !== true,
 			});
 		}
 		if (tools.length > 0) calls.push({ t: Date.parse(row.timestamp), tools });
@@ -178,6 +181,8 @@ function kpiValue(id, launches, turns, calls, crashes) {
 				(tool) => tool.redundantCd,
 				(tool) => tool.shell,
 			);
+		case "long_fg_bash":
+			return calls.flatMap((m) => m.tools).filter((tool) => tool.longForegroundBash).length;
 		case "crashes":
 			return crashes.length;
 	}
@@ -254,9 +259,11 @@ export function loadSources(home = homedir(), now = Date.now(), days = 30) {
 	const turns = [];
 	const calls = [];
 	const sessions = join(home, ".pi", "agent", "sessions");
-	for (const dir of existsSync(sessions) ? readdirSync(sessions) : []) {
-		for (const file of readdirSync(join(sessions, dir))) {
-			const path = join(sessions, dir, file);
+	for (const entry of existsSync(sessions) ? readdirSync(sessions, { withFileTypes: true }) : []) {
+		if (!entry.isDirectory()) continue;
+		const dir = join(sessions, entry.name);
+		for (const file of readdirSync(dir)) {
+			const path = join(dir, file);
 			if (!file.endsWith(".jsonl") || statSync(path).mtimeMs < now - Math.max(2 * days, 30) * DAY) continue;
 			const rows = parseJsonl(readText(path));
 			turns.push(...sessionTurns(rows));
