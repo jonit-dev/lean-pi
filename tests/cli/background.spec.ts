@@ -13,7 +13,7 @@
  * package's log reader, and a fake `execute` would prove nothing about it.
  */
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { backgroundTasksAdapter, compactUiAdapter, type BackgroundPi } from "../../src/cli/background.js";
 import { EDIT_PREFERENCE } from "../../src/core/tools.js";
 
@@ -40,6 +40,30 @@ async function bundledBash(): Promise<BundledTool> {
 	if (bash?.execute === undefined) throw new Error("the adapter registered no bash tool with an execute");
 	return bash;
 }
+
+describe("foreground bash timeouts", () => {
+	it.each([
+		[4200, false, 300, true],
+		[2_400_000, false, 300, true],
+		[60_000, false, 60, false],
+		[4200, true, 4200, false],
+		[2_400_000, true, 2400, false],
+		[undefined, false, undefined, false],
+	])("forwards %s with run_in_background=%s as %s", async (timeout, background, expected, hinted) => {
+		const upstream = vi.fn(async (_id, _params) => ({ content: [{ type: "text", text: "Job (auto-backgrounded after 300s; still running)" }] }));
+		const tools: BundledTool[] = [];
+		const starts: Array<() => Promise<void>> = [];
+		backgroundTasksAdapter((pi) => pi.registerTool({ name: "bash", execute: upstream }))({
+			registerTool: (tool) => void tools.push(tool as BundledTool),
+			on: (_event, start) => void starts.push(start),
+		});
+		await starts[0]!();
+		const params = { command: "true", run_in_background: background, ...(timeout === undefined ? {} : { timeout }) };
+		const result = await tools[0]!.execute!("call", params, undefined, undefined, SESSION);
+		expect(upstream.mock.calls[0]?.[1]).toStrictEqual(expected === undefined ? params : { ...params, timeout: expected });
+		expect(result.content?.[0]?.text?.includes("run_in_background: true")).toBe(hinted);
+	});
+});
 
 describe("a command with no output (AC-4)", () => {
 	it("fails with a message, and succeeds with none of the sentinel", async () => {

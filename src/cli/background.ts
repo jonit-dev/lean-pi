@@ -22,7 +22,10 @@
  * Every other registration — `bash_bg`, `jobs`, `job_decide`, `monitor`, Ctrl+B,
  * `/bg` — forwards untouched.
  */
-import { baselineToolDefinitions, YIELDED_TOOL_NAMES } from "../core/tools.js";
+import { baselineToolDefinitions, normalizeTimeoutSeconds, YIELDED_TOOL_NAMES } from "../core/tools.js";
+
+export { MS_TIMEOUT_THRESHOLD } from "../core/tools.js";
+export const MAX_FOREGROUND_TIMEOUT_SECONDS = 300;
 
 /** `pi-patty-bg-tasks`'s report of a command log that holds nothing yet. */
 const EMPTY_LOG = "(no output yet)";
@@ -68,6 +71,35 @@ function reportEmptyOutput(tool: BackgroundTool): BackgroundTool {
 				if (error instanceof Error && error.message === EMPTY_LOG) throw new Error("Command failed (non-zero exit) with no output");
 				throw error;
 			}
+		},
+	};
+}
+
+function boundForegroundTimeout(tool: BackgroundTool): BackgroundTool {
+	const execute = tool.execute;
+	if (execute === undefined) return tool;
+	return {
+		...tool,
+		promptGuidelines: [
+			...(tool.promptGuidelines ?? []).filter((guideline) => !guideline.includes("poll with an `until` loop")),
+			"Keep foreground bash timeouts at or below 300 seconds. For long builds, CI waits, or polls, use run_in_background: true with jobs action='attach', or use monitor.",
+		],
+		async execute(...args: unknown[]): Promise<BackgroundToolResult> {
+			const params = args[1] as { timeout?: number; run_in_background?: boolean } | undefined;
+			const supplied = params?.timeout;
+			if (typeof supplied !== "number" || !Number.isFinite(supplied)) return execute.apply(tool, args);
+			const seconds = normalizeTimeoutSeconds(supplied);
+			const foreground = params?.run_in_background !== true;
+			const timeout = foreground ? Math.max(1, Math.min(seconds, MAX_FOREGROUND_TIMEOUT_SECONDS)) : seconds;
+			if (timeout !== supplied) args[1] = { ...params, timeout };
+			const result = await execute.apply(tool, args);
+			if (!foreground || seconds <= MAX_FOREGROUND_TIMEOUT_SECONDS) return result;
+			return {
+				...result,
+				content: result.content?.map((block) => block.type === "text" && block.text?.includes("(auto-backgrounded after 300s;")
+					? { ...block, text: block.text + "\nForeground bash is capped at 300s. For long waits, use run_in_background: true with jobs or monitor." }
+					: block),
+			};
 		},
 	};
 }
@@ -132,7 +164,7 @@ export function backgroundTasksAdapter(bundled: (pi: BackgroundPi) => void): (pi
 		});
 		bundled(proxy);
 		pi.on("session_start", async () => {
-			if (bash !== undefined) pi.registerTool({ ...reportEmptyOutput(bash), ...compactBashRow() });
+			if (bash !== undefined) pi.registerTool({ ...boundForegroundTimeout(reportEmptyOutput(bash)), ...compactBashRow() });
 		});
 	};
 }

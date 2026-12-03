@@ -41,14 +41,20 @@ export const BASELINE_TOOL_NAMES = Object.keys(BASELINE_TOOL_MAP) as BaselineToo
  */
 export const COMMAND_TIMEOUT_SECONDS_DEFAULT = 900;
 
-/** The same definition with a timeout the model did not supply. */
+export const MS_TIMEOUT_THRESHOLD = 60_000;
+
+export function normalizeTimeoutSeconds(timeout: number): number {
+	return Number.isFinite(timeout) && timeout >= MS_TIMEOUT_THRESHOLD ? Math.round(timeout / 1000) : timeout;
+}
+
+/** Supply the default and keep explicit timeouts within Node's timer range. */
 export function boundedCommand(definition: ToolDefinition, seconds: number = COMMAND_TIMEOUT_SECONDS_DEFAULT): ToolDefinition {
 	const execute = definition.execute.bind(definition);
 	return {
 		...definition,
 		execute: (toolCallId, params, signal, onUpdate, ctx) => {
 			const named = (params as { timeout?: number } | undefined)?.timeout;
-			return execute(toolCallId, { ...(params as object), timeout: named ?? seconds } as never, signal, onUpdate, ctx);
+			return execute(toolCallId, { ...(params as object), timeout: Math.min(normalizeTimeoutSeconds(named ?? seconds), 2_147_483) } as never, signal, onUpdate, ctx);
 		},
 	};
 }
