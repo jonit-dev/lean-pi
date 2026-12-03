@@ -10,7 +10,7 @@
  * package's built extension already attached, so `leanpi` is the command and
  * every Pi flag still works behind it.
  */
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { SAFETY_LEVELS, isSafetyLevel, type SafetyLevel } from "../permissions/rules.js";
@@ -415,6 +415,36 @@ export function resolveAgentDir(home: string, env: NodeJS.ProcessEnv = process.e
 	if (declared === "~") return home;
 	if (declared.startsWith("~/")) return join(home, declared.slice(2));
 	return declared;
+}
+
+export const RETRY_DEFAULTS = { enabled: true, maxRetries: 5, baseDelayMs: 2000 };
+
+/** Seed Pi's existing abortable retry policy before its CLI or SDK loads settings. */
+export function ensureRetryDefaults(agentDir: string): void {
+	let path = join(agentDir, "settings.json");
+	try {
+		const exists = lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+		if (exists) path = realpathSync(path);
+		const prior = exists ? readFileSync(path, "utf8") : undefined;
+		const settings = JSON.parse(prior ?? "{}") as Record<string, unknown> | null;
+		if (settings === null || typeof settings !== "object" || Array.isArray(settings) || settings.retry !== undefined) return;
+
+		const directory = dirname(path);
+		mkdirSync(directory, { recursive: true });
+		const staging = mkdtempSync(join(directory, ".leanpi-settings-"));
+		try {
+			const temporary = join(staging, "settings.json");
+			const mode = exists ? statSync(path).mode & 0o777 : 0o600;
+			writeFileSync(temporary, `${JSON.stringify({ ...settings, retry: RETRY_DEFAULTS }, null, 2)}\n`, { mode });
+			// Preserve settings written by another launch during initialization.
+			if (!exists) linkSync(temporary, path);
+			else if (readFileSync(path, "utf8") === prior) renameSync(temporary, path);
+		} finally {
+			rmSync(staging, { recursive: true, force: true });
+		}
+	} catch {
+		// Pi owns diagnostics for malformed or inaccessible settings.
+	}
 }
 
 /**

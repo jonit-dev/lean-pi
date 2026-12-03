@@ -8,6 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import attach, { PACKAGE_ROOT } from "../../src/index.js";
 import { loadConfig } from "../../src/core/config.js";
@@ -17,6 +18,56 @@ import { contextViewAdapter } from "../../src/cli/context-view.js";
 import { bundledExtensions, backgroundTasksExtension, foldCacheExtension, isInformational, launchEnv, launchPlan, packageRoot, parseLeanPiFlags, rememberPiProjectTrust, resolvePiCli, shouldCheckForUpdate, sourceCheckout, spinnerExtension, subagentCardExtension, webSearchEnv } from "../../src/cli/launch.js";
 import { bootSession, fixtureRepo, nativeBackend, tempDir, writeConfig } from "../helpers/fixtures.js";
 import { startStubBackend } from "../helpers/stub-backend.js";
+
+describe("PRD-068 AC-1 — Pi retry defaults", () => {
+	function retryProject() {
+		const project = fixtureRepo();
+		writeConfig(project.cwd, {
+			backends: { local: nativeBackend("http://127.0.0.1:1/v1") },
+			models: { balanced: { backend: "local", model: "leanpi-test-flash" } },
+			lsp: { mode: "off" }, jev: { mode: "disabled" }, remember_manual_model: false,
+		});
+		return project;
+	}
+
+	it("seeds agent settings before Pi and a later child load them, preserving project overrides", async () => {
+		const { cwd, agentDir } = retryProject();
+		const settingsPath = join(agentDir, "settings.json");
+		writeFileSync(settingsPath, '{ "quietStartup": true }');
+		mkdirSync(join(cwd, ".pi"));
+		writeFileSync(join(cwd, ".pi", "settings.json"), '{ "retry": { "baseDelayMs": 4000 } }');
+		const { session } = await bootSession({ cwd, agentDir });
+		try {
+			expect(session.settingsManager.getRetrySettings()).toMatchObject({ enabled: true, maxRetries: 5, baseDelayMs: 4000 });
+			expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+				quietStartup: true,
+				retry: { enabled: true, maxRetries: 5, baseDelayMs: 2000 },
+			});
+			expect(SettingsManager.create(cwd, agentDir).getRetrySettings()).toMatchObject({ enabled: true, maxRetries: 5, baseDelayMs: 4000 });
+		} finally {
+			session.dispose();
+		}
+	});
+
+	it.each([
+		{ initial: {}, expected: { enabled: true, maxRetries: 5, baseDelayMs: 2000 } },
+		{ initial: { retry: { enabled: false, maxRetries: 1, baseDelayMs: 12 } }, expected: { enabled: false, maxRetries: 1, baseDelayMs: 12 } },
+	])("applies defaults to the active SDK manager only when its retry settings are unset", async ({ initial, expected }) => {
+		const { cwd, agentDir } = retryProject();
+		const settingsPath = join(agentDir, "settings.json");
+		const custom = '{ "retry": { "maxRetries": 8 }, "quietStartup": true }\n';
+		writeFileSync(settingsPath, custom);
+		const settingsManager = SettingsManager.inMemory();
+		settingsManager.applyOverrides(initial);
+		const { session } = await bootSession({ cwd, agentDir, settingsManager });
+		try {
+			expect(session.settingsManager.getRetrySettings()).toMatchObject(expected);
+			expect(readFileSync(settingsPath, "utf8")).toBe(custom);
+		} finally {
+			session.dispose();
+		}
+	});
+});
 
 describe("the leanpi trust command", () => {
 	it("writes pi's project trust record, so a --print run resolves the project as trusted", async () => {

@@ -64,21 +64,37 @@ export interface RoleAvoidance {
  * A backend two roles share is skipped for both, which is the point: `balanced`
  * and `quick` on one provider reach `strong` when that provider is down. When
  * every entry is unavailable the requested role is returned unchanged — the
- * caller's fallback is not this function's to invent.
+ * caller's fallback is not this function's to invent. Native-only recovery
+ * returns undefined when no eligible native backend remains.
  */
 export function resolveRoleAvoiding(
 	config: LeanPiConfig,
 	role: ModelRole,
 	unavailable: (backend: string) => boolean,
-): RoleAvoidance {
+): RoleAvoidance;
+export function resolveRoleAvoiding(
+	config: LeanPiConfig,
+	role: ModelRole,
+	unavailable: (backend: string) => boolean,
+	options: { nativeOnly?: boolean },
+): RoleAvoidance | undefined;
+export function resolveRoleAvoiding(
+	config: LeanPiConfig,
+	role: ModelRole,
+	unavailable: (backend: string) => boolean,
+	options?: { nativeOnly?: boolean },
+): RoleAvoidance | undefined {
+	const eligible = options?.nativeOnly
+		? { ...config, backends: Object.fromEntries(Object.entries(config.backends).filter(([name, backend]) => backend.type === "native" && !unavailable(name))) }
+		: config;
 	for (const candidate of ROLE_FALLBACK_CHAINS[role]) {
 		let ref: BackendRef;
 		try {
-			ref = resolveRole(config, candidate);
+			ref = resolveRole(eligible, candidate);
 		} catch {
 			continue;
 		}
 		if (!unavailable(ref.backend)) return { ref, from: candidate };
 	}
-	return { ref: resolveRole(config, role), from: role };
+	return options?.nativeOnly ? undefined : { ref: resolveRole(config, role), from: role };
 }

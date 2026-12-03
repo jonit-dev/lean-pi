@@ -26,9 +26,16 @@ const config = {
 } as unknown as LeanPiConfig;
 
 describe("classifyAssistantFailure", () => {
-	it("names a 429 and a 402 as a limit", () => {
-		expect(classifyAssistantFailure({ stopReason: "error", errorMessage: '429: {"type":"GoUsageLimitError"}' })?.kind).toBe("limit");
-		expect(classifyAssistantFailure({ stopReason: "error", errorMessage: "402 Insufficient account funds" })?.kind).toBe("limit");
+	it.each([
+		['429: {"type":"GoUsageLimitError"}', "quota"],
+		['429: {"type":"FreeUsageLimitError"}', "quota"],
+		["402 Insufficient balance", "quota"],
+		["Insufficient account funds", "quota"],
+		["Account quota exceeded", "quota"],
+		["HTTP 429", "transient_rate_limit"],
+		['{"type":"rate_limit_error"}', "transient_rate_limit"],
+	])("PRD-068 AC-2 — classifies %s as %s", (errorMessage, kind) => {
+		expect(classifyAssistantFailure({ stopReason: "error", errorMessage })?.kind).toBe(kind);
 	});
 
 	it("names a 401 and a 403 as auth", () => {
@@ -78,6 +85,15 @@ describe("SessionLimits", () => {
 });
 
 describe("resolveRoleAvoiding", () => {
+	it("PRD-068 AC-3 — keeps external backends out of native-only resolution", () => {
+		const options = { nativeOnly: true };
+		expect(resolveRoleAvoiding(config, "balanced", (backend) => backend === "metered", options)).toBeUndefined();
+		expect(resolveRoleAvoiding(config, "strong", () => true, options)).toBeUndefined();
+		expect(resolveRoleAvoiding(config, "strong", () => false, options)?.ref).toEqual({
+			backend: "metered", model: "leanpi-test-flash", type: "native",
+		});
+	});
+
 	it("walks the ladder past a limited backend", () => {
 		const limited = new SessionLimits();
 		limited.mark("metered");

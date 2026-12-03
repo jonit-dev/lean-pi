@@ -105,6 +105,7 @@ import type { CredentialEnv } from "./jev/credentials.js";
 import { isModelRole, isThinkingLevel, type BackendRef, type JevProvider, type LeanPiConfig, type ModelRole } from "./core/types.js";
 import { traceChildStartup } from "./cli/startup-trace.js";
 import { SUBAGENT_ACTIVE_TOOL_NAMES, SUBAGENT_PARENT_TOOL_NAMES, prepareSubagents, subagentsFactory, type CapturedLimit } from "./subagents/index.js";
+import { ensureRetryDefaults, RETRY_DEFAULTS } from "./cli/launch.js";
 import { registerSubagentRouting } from "./subagents/route.js";
 import { resetSubagentCard } from "./subagents/card.js";
 import { resetAgentRunners } from "./subagents/agents.js";
@@ -1011,7 +1012,7 @@ function installTurnHooks(
 		if (!owns && (manualPin || context.contract)) {
 			// A pin is the operator's explicit choice and is never rerouted. Without
 			// one, a backend that refused the previous turn is skipped down the role
-			// ladder, so a 429 on the session model costs one failed turn, not the
+			// ladder, so quota exhaustion on the session model costs one failed turn, not the
 			// session.
 			const chosen = manualPin ? undefined : resolveRoleAvoiding(deps.config, context.contract!.routing.executor_class, (backend) => sessionLimits.isLimited(backend));
 			const ref = manualPin ?? chosen!.ref;
@@ -1163,20 +1164,29 @@ function installTurnHooks(
 		if (unblocked) return unblocked;
 		const run = pendingRun;
 		if (!run) return;
-		// Judged here, after Pi's own auto-retry, not per attempt in `agent_end`: a
-		// transient 429 Pi recovered on the same backend is not a limit to route around.
+		// Pi has already tried its abortable backoff when this boundary runs.
 		const last = [...settledMessages].reverse().find((message) => message.role === "assistant");
-		if (!last || classifyAssistantFailure(last)?.kind !== "limit") return;
-		if (!run.pinned && run.backend !== undefined) sessionLimits.mark(run.backend);
+		const failure = last && classifyAssistantFailure(last);
+		if (!failure || failure.kind === "auth") return;
+		const transient = failure.kind === "transient_rate_limit";
+		if (!transient && !run.pinned && run.backend !== undefined) sessionLimits.mark(run.backend);
 		if (run.pinned || routePins().model || run.retried) return;
-		const chosen = resolveRoleAvoiding(deps.config, run.context.contract?.routing.executor_class ?? run.context.role, (backend) => sessionLimits.isLimited(backend));
-		if (chosen.ref.backend === run.backend || sessionLimits.isLimited(chosen.ref.backend)) return;
 		const failed = [...ctx.sessionManager.getBranch()].reverse().find((entry) => entry.type === "message" && entry.message.role === "assistant");
+		if (!failed) return;
+		// Pi already omits the failed attempt when Escape cancels its retry delay.
+		if (transient && !event.context.contextEntries.some((entry) => entry.sourceEntry.id === failed.id && entry.messages.length > 0)) return;
+		const chosen = resolveRoleAvoiding(deps.config, run.context.contract?.routing.executor_class ?? run.context.role,
+			(backend) => backend === run.backend || sessionLimits.isLimited(backend), { nativeOnly: transient });
+		if (!chosen || chosen.ref.backend === run.backend || sessionLimits.isLimited(chosen.ref.backend)) {
+			if (transient) ctx.ui.notify("session model is still rate-limited after retries", "warning");
+			return;
+		}
 		const model = ctx.modelRegistry.find(piProviderFor(chosen.ref), chosen.ref.model);
-		if (!failed || !model || !(await pi.setModel(model))) return;
+		if (!model || !(await pi.setModel(model))) return;
 		run.retried = true;
 		run.backend = chosen.ref.backend;
-		fallbackNotice = `session quota exceeded; retrying this turn on ${chosen.ref.backend}/${chosen.ref.model}`;
+		const reason = transient ? "session model is rate-limited" : "session quota exceeded";
+		fallbackNotice = `${reason}; retrying this turn on ${chosen.ref.backend}/${chosen.ref.model}`;
 		// Keep the refusal in raw history while restoring the original runnable request.
 		return { entries: [...event.entries, { type: "context_edit" as const, targetId: failed.id, replacement: null }], continue: true };
 	});
@@ -1820,6 +1830,8 @@ export async function createLeanPiSession(options: CreateLeanPiSessionOptions = 
 	const cwd = options.cwd ?? process.cwd();
 	// Upstream's global settings use getAgentDir independently of this SDK path.
 	const agentDir = options.agentDir ?? getAgentDir();
+	ensureRetryDefaults(agentDir);
+	const retryOverride = options.settingsManager?.getSettings().retry;
 	// One manager for resource discovery and the session's own loader: Pi's
 	// canonical-path merge then dedupes LeanPi's selected upstream entry against
 	// any copy the same settings already expose.
@@ -1861,6 +1873,10 @@ export async function createLeanPiSession(options: CreateLeanPiSessionOptions = 
 			],
 		},
 	});
+	// Pi reloads settings during resource discovery, discarding in-memory overrides.
+	if (retryOverride !== undefined || settingsManager.getSettings().retry === undefined) {
+		settingsManager.applyOverrides({ retry: retryOverride ?? RETRY_DEFAULTS });
+	}
 	if (!activation) {
 		const loadErrors = services.resourceLoader.getExtensions().errors.map((failure) => `${failure.path}: ${failure.error}`);
 		const diagnostics = services.diagnostics.filter((entry) => entry.type === "error").map((entry) => entry.message);

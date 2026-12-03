@@ -20,9 +20,10 @@ import { activate, readRuns } from "../../src/index.js";
 import { clearLanes, registerLane } from "../../src/commands/session.js";
 import { loadConfig } from "../../src/core/config.js";
 import { fixtureContract } from "../routing/fixture.js";
-import { bootSession, headlessUIContext, nativeBackend, tempDir, writeConfig } from "../helpers/fixtures.js";
+import { bootHarnessSession, bootSession, headlessUIContext, nativeBackend, tempDir, writeConfig } from "../helpers/fixtures.js";
 import { startStubBackend } from "../helpers/stub-backend.js";
 import { clearRoutePins, setRoutePins } from "../../src/compiler/pins.js";
+import { installStubCli, setStubScript } from "../backends/helpers.js";
 
 interface Installed {
 	provider: string;
@@ -306,6 +307,81 @@ describe("PRD-055 AC-6 — same-turn quota fallback", () => {
 			expect(readRuns(cwd).map((run) => run.result.loop)).toEqual(["error"]);
 		} finally {
 			await fixture.close();
+		}
+	});
+});
+
+describe("PRD-068 AC-4/5 — exhausted retries versus quota", () => {
+	it.each(["transient", "native fallback", "quota", "cancelled retry"])("settles a %s", async (scenario) => {
+		const quota = scenario === "quota";
+		const cancelled = scenario === "cancelled retry";
+		const nativeFallback = scenario === "native fallback" || cancelled
+			? await startStubBackend([{ text: "completed on native fallback" }])
+			: undefined;
+		const refusal = { status: 429, body: JSON.stringify({ error: {
+			type: quota ? "GoUsageLimitError" : "rate_limit_error",
+			message: quota ? "usage limit exceeded" : "rate limit exceeded",
+		} }) };
+		const primary = await startStubBackend(quota ? [refusal] : [refusal, refusal, { text: "next turn on native" }]);
+		const cli = installStubCli();
+		const restore = setStubScript(cli.recordPath, { summary: "completed on CLI" });
+		const cwd = tempDir("leanpi-transient-");
+		writeConfig(cwd, {
+			backends: {
+				first: nativeBackend(primary.baseUrl),
+				claude: { type: "external_harness", vendor: "claude", command: cli.bin.claude },
+				...(nativeFallback && { second: nativeBackend(nativeFallback.baseUrl) }),
+			},
+			models: {
+				balanced: { backend: "first", model: "leanpi-first" },
+				strong: { backend: "claude", model: "leanpi-test-opus" },
+				...(nativeFallback && { quick: { backend: "second", model: "leanpi-second" } }),
+			},
+			lsp: { mode: "off" }, jev: { mode: "disabled" }, recap: { enabled: false }, remember_manual_model: false,
+		});
+		const settingsManager = cancelled ? undefined : SettingsManager.inMemory({ retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } });
+		const app = await bootHarnessSession({ cwd, settingsManager });
+		const notices: string[] = [];
+		const extensionErrors: string[] = [];
+		await app.session.bindExtensions({
+			uiContext: { ...headlessUIContext(), notify: (message) => notices.push(message) },
+			onError: ({ event, error }) => extensionErrors.push(`${event}: ${error}`),
+		});
+		registerLane({ name: "test.throttling-contract", run(_turn, context) {
+			context.contract = fixtureContract({ complexity: "MEDIUM", executor_class: "balanced" });
+		} });
+		try {
+			expect(app.session.modelRuntime.getModel("claude-cli", "leanpi-test-opus")).toBeDefined();
+			let retryStart: { maxAttempts: number; delayMs: number } | undefined;
+			const unsubscribe = app.session.subscribe((event) => {
+				if (cancelled && event.type === "auto_retry_start") {
+					retryStart = event;
+					// The interactive Escape handler calls this same Pi method.
+					queueMicrotask(() => app.session.abortRetry());
+				}
+			});
+			await app.session.prompt("original request");
+			unsubscribe();
+			expect(extensionErrors).toEqual([]);
+			expect(primary.requests).toHaveLength(quota || cancelled ? 1 : 2);
+			expect(cli.records().map((record) => record.vendor)).toEqual(quota ? ["claude"] : []);
+			if (cancelled) {
+				expect(retryStart).toMatchObject({ maxAttempts: 5, delayMs: 2000 });
+				expect(nativeFallback?.requests).toHaveLength(0);
+				return;
+			}
+			expect(app.session.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: scenario === "transient" ? "error" : "stop" });
+			if (scenario === "transient") expect(notices).toContain("session model is still rate-limited after retries");
+			if (nativeFallback) expect(nativeFallback.requests).toHaveLength(1);
+
+			await app.session.prompt("next request");
+			expect(primary.requests).toHaveLength(quota ? 1 : 3);
+			expect(cli.records().map((record) => record.vendor)).toEqual(quota ? ["claude", "claude"] : []);
+		} finally {
+			app.session.dispose();
+			clearLanes();
+			restore();
+			await Promise.all([primary.close(), nativeFallback?.close()]);
 		}
 	});
 });

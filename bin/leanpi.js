@@ -7,6 +7,7 @@
  * without spawning anything.
  */
 import { spawn } from "node:child_process";
+import { homedir } from "node:os";
 import { mark, startupTraceEnv, writeStartupTrace } from "../dist/cli/startup-trace.js";
 
 // `package.json` requires Node >= 22.19; an older runtime fails somewhere deep
@@ -21,7 +22,7 @@ if (major < 22 || (major === 22 && minor < 19)) {
 import { autoConfigure, jevClientFor, jevWarning, requireJev, sessionModelFor, startupBanner } from "../dist/cli/bootstrap.js";
 import { runOnboarding, shouldOnboard } from "../dist/cli/onboarding.js";
 import { loadConfig } from "../dist/core/config.js";
-import { isInformational, launchEnv, launchPlan, parseLeanPiFlags, rememberPiProjectTrust, shouldCheckForUpdate } from "../dist/cli/launch.js";
+import { ensureRetryDefaults, isInformational, launchEnv, launchPlan, parseLeanPiFlags, rememberPiProjectTrust, resolveAgentDir, shouldCheckForUpdate } from "../dist/cli/launch.js";
 import { defaultCachePath, refreshLatest, updateNotice } from "../dist/cli/update-check.js";
 import { LEANPI_VERSION } from "../dist/core/package-info.js";
 import { ensureGitIgnored } from "../dist/runtime/ignore.js";
@@ -167,6 +168,7 @@ try {
 	// Imported here, after the banner: it loads Pi's package resolution (~300ms),
 	// and a static import made the logo wait for it.
 	const { prepareCliSubagents } = await import("../dist/subagents/index.js");
+	ensureRetryDefaults(resolveAgentDir(homedir()));
 	const subagents = await prepareCliSubagents(process.cwd());
 	mark("subagents");
 	plan = launchPlan(flags.rest, undefined, sessionModel, flags.ui, thinkingFoldEnabled(), subagents.entry);

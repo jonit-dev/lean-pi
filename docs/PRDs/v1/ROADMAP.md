@@ -1778,6 +1778,8 @@ High-consequence actions require higher confidence thresholds.
 
 **FR-048 — SHOULD:** Support adaptive reasoning effort.
 
+**FR-049 — MUST:** Default Pi's abortable retry to five attempts with a 2-second base delay. Honor explicit Pi `retry` settings. After transient throttling exhausts retries, try an eligible native backend or surface the throttling error. Apply a five-minute session cooldown and allow external-harness fallback for hard quota failures. (PRD-068)
+
 ---
 
 ## Subscriptions
