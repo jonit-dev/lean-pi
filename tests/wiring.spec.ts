@@ -109,7 +109,7 @@ describe("activation wiring", () => {
 			// pi-subagents parent tools (PRD-041) and the bundled browser MCP router.
 			expect([...session.activation.tools].sort()).toEqual(["edit", "execute", "read", "search", "write"]);
 			const active = (session.session as unknown as { getActiveToolNames(): string[] }).getActiveToolNames();
-			expect(active.sort()).toEqual(["edit", "execute", "read", "search", "write", ARTIFACT_TOOL_NAME, "subagent", "bg_wait", "mcp_request"].sort());
+			expect(active.sort()).toEqual(["edit", "execute", "read", "search", "write", ARTIFACT_TOOL_NAME, "subagent", "bg_wait", "mcp_call", "mcp_request"].sort());
 			for (const name of LSP_TOOL_NAMES) expect(active).not.toContain(name);
 		} finally {
 			session.session.dispose();

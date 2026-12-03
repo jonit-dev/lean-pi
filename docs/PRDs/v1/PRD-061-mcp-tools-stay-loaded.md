@@ -56,7 +56,9 @@ flowchart LR
 ## Execution Phases
 
 #### Phase 1: Requested tools persist, in order
-**Status:** NOT STARTED
+**Status:** SUPERSEDED BY PRD-069
+
+PRD-069 keeps the MCP surface fixed at startup. `mcp_request` returns schemas inline, and `mcp_call` invokes the tool in the current or a later turn. The call limit, abort, and restart work remains in Phase 2.
 **Files:** `src/mcp/tools.ts` (surface keeps the requested set, merge, ordered apply), `src/mcp/select.ts` (eviction order), `tests/mcp/execution.spec.ts`
 **Implementation:** Write the failing tests first. Keep one list of requested tools in the surface. Serialize `mcp_request` admissions with one promise chain.
 **Verification:** `pnpm vitest run tests/mcp` — AC-1, AC-2, AC-3.

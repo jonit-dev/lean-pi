@@ -1860,6 +1860,8 @@ High-consequence actions require higher confidence thresholds.
 
 **FR-087 — SHOULD:** Lazily connect MCP servers on first relevant use.
 
+**FR-088 — MUST:** Register MCP definitions once at session startup. Return full deferred tool schemas inline through `mcp_request` and invoke tools through permission-scoped `mcp_call`. (PRD-069)
+
 ---
 
 ## LSP

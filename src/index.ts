@@ -36,7 +36,7 @@ import { clearCapabilityProviders, compileRecordOf, registerCapabilityProvider, 
 import { beginThinkingInstall, clearRoutePins, consumeInstalledThinkingLevel, endThinkingInstall, isThinkingInstall, noteInstalledThinkingLevel, routePins, setRoutePins } from "./compiler/pins.js";
 import { installPermissionGuard, loadPermissionState, registerPermissionsCommand } from "./permissions/index.js";
 import { registerCostCommand } from "./telemetry/index.js";
-import { createToolSurface, mcpRequestDefinition, mcpToolName, registerMcpCommand, registerMcpDisclosure, resolveVendorServers, MCP_REQUEST_TOOL_NAME } from "./mcp/index.js";
+import { createToolSurface, mcpCallDefinition, mcpRequestDefinition, mcpToolDefinitions, registerMcpCommand, registerMcpDisclosure, resolveVendorServers, selectMcpTools, MCP_REQUEST_TOOL_NAME } from "./mcp/index.js";
 import type { McpPool, SelectedMcpTool } from "./mcp/index.js";
 import { createSessionHost, registerCommandSurface, PRD_OWNED_COMMANDS, type CommandSurface } from "./commands/index.js";
 import { ensureGitIgnored, registerRuntimeVerifiers, worktreePermissionPrompt } from "./runtime/index.js";
@@ -170,13 +170,9 @@ export interface LeanPiActivation {
 	readonly workingStateSources: WorkingStateSources;
 	/** The JEV control plane, handed to lanes by reference — never a tool. */
 	readonly jev: JevClient;
-	/**
-	 * PRD-045: candidate MCP tool names from the runtime catalog. The SDK path's
-	 * tool allowlist admits them, so a tool the tool-surface lane registers later
-	 * is not filtered out of Pi's registry.
-	 */
+	/** The MCP tools registered at startup, available after mcpReady. */
 	mcpToolNames(): string[];
-	/** Resolves when the project's MCP discovery has finished, so the names are complete. */
+	/** Resolves after startup discovery and MCP tool registration. */
 	mcpReady(): Promise<void>;
 	/**
 	 * PRD-041: record the limit `subagentsFactory` captured for this session so
@@ -361,10 +357,13 @@ function installToolOutputPipeline(
 			.map((part) => part.text)
 			.join("\n");
 		if (text.length === 0) return undefined;
-		const reduced = await reduceToolOutput(
-			{ output: text, kind: event.toolName, sourceRef: `${event.toolName}:${event.toolCallId}` },
-			{ store: deps.artifacts, config: deps.config, cwd: deps.cwd, jev: deps.jev },
-		);
+		const input = { output: text, kind: event.toolName, sourceRef: `${event.toolName}:${event.toolCallId}` };
+		if (event.toolName === MCP_REQUEST_TOOL_NAME) {
+			// The model needs the full schema in context to build its next call.
+			deps.artifacts.capture(input);
+			return undefined;
+		}
+		const reduced = await reduceToolOutput(input, { store: deps.artifacts, config: deps.config, cwd: deps.cwd, jev: deps.jev });
 		if (reduced.text === text) return undefined;
 		// The non-text parts keep their position; only the text channel is reduced.
 		const rest = event.content.filter((part) => part.type !== "text");
@@ -1491,27 +1490,24 @@ export function activate(pi: ExtensionAPI, options: ActivateOptions = {}): LeanP
 			return selection.skills;
 		},
 	});
-	// A cold project's servers are discovered in the background from activation,
-	// so startup does not wait; the first selection awaits whatever is left.
-	void mcpRuntime.discover();
-	registerMcpDisclosure({ cwd, config, home: env.HOME ?? homedir(), client: jev, catalog: () => mcpRuntime.catalog(), ready: mcpRuntime.discover });
-	// PRD-045: the per-turn tool surface. Created once per activation — the
-	// registered-name set must not leak into a second session — and shared by the
-	// tool-surface lane and the mid-turn `mcp_request` tool.
-	const toolSurface = createToolSurface(pi, mcpRuntime.pool);
-	/** Candidate MCP tool names from the live catalog; empty with no usable config. */
-	const mcpToolNames = (): string[] => {
+	registerMcpDisclosure({ cwd, config, home: env.HOME ?? homedir(), client: jev, catalog: mcpRuntime.catalog, ready: mcpRuntime.discover });
+	const toolSurface = createToolSurface(pi);
+	const mcpNames: string[] = [];
+	const mcpReady = mcpRuntime.discover().then(async () => {
 		const catalog = mcpRuntime.catalog();
-		return [
-			...catalog.tools.map((record) => mcpToolName(record.server, record.tool)),
-			...catalog.entries.filter((entry) => entry.bundled && entry.enabled).map((entry) => mcpToolName(entry.name, "*")),
-		];
-	};
-	// A machine with no MCP config gains no extra tool; a project server that is
-	// still being discovered has no rows yet, but it will.
-	if (mcpToolNames().length > 0 || mcpRuntime.catalog().entries.some((entry) => entry.enabled && entry.scope === "project")) {
-		pi.registerTool(mcpRequestDefinition({ surface: toolSurface, pool: mcpRuntime.pool, catalog: () => mcpRuntime.catalog(), config, cwd, client: jev }));
-	}
+		if (!catalog.entries.some((entry) => entry.enabled)) return;
+		const deps = { pool: mcpRuntime.pool, catalog: mcpRuntime.catalog, config, cwd, client: jev };
+		const definitions = [mcpRequestDefinition(deps), mcpCallDefinition(deps)];
+		// Keep a bounded startup set of direct tools for JEV-off workflows.
+		if (jev.getMode() === "disabled") {
+			const { tools } = await selectMcpTools({ catalog, request: "", config, cwd });
+			definitions.push(...mcpToolDefinitions(tools, mcpRuntime.pool));
+		}
+		for (const definition of definitions) {
+			pi.registerTool(definition);
+			mcpNames.push(definition.name);
+		}
+	});
 	registerCapabilityProvider(createLspProvider({ config, root: cwd, env }));
 	// PRD-019 at PRD-014's boundary: capture every tool result into the artifact
 	// store, then hand the executor the reduced or raw text the configured mode
@@ -1767,8 +1763,8 @@ export function activate(pi: ExtensionAPI, options: ActivateOptions = {}): LeanP
 		observeTurn,
 		todo: todoCarrier,
 		workingStateSources,
-		mcpToolNames,
-		mcpReady: mcpRuntime.discover,
+		mcpToolNames: () => [...mcpNames],
+		mcpReady: () => mcpReady,
 		registerLane(lane) {
 			registerTurnLane(lane);
 		},
@@ -1905,9 +1901,6 @@ export async function createLeanPiSession(options: CreateLeanPiSessionOptions = 
 	}
 
 	const sessionManager = options.sessionManager ?? SessionManager.inMemory();
-	// PRD-045: the MCP tools are registered per turn, so the SDK allowlist has to
-	// name them up front or Pi's registry refresh filters them out. The mid-turn
-	// Bundled servers are discovered on demand, so their names are wildcarded.
 	await loaded.mcpReady();
 	const mcpToolNames = loaded.mcpToolNames();
 	const { session } = await createAgentSessionFromServices({
@@ -1915,32 +1908,24 @@ export async function createLeanPiSession(options: CreateLeanPiSessionOptions = 
 		sessionManager,
 		model,
 		noTools: "builtin",
-		// The allowlist admits the LSP tools, the MCP tools the lane may register and
-		// the pi-subagents parent tools to the registry; the per-turn surface decides
-		// which of them are active, and the subagents factory decides which parent
-		// tools are. They start inactive (§15), exactly as the LSP tool tests boot
-		// their session.
+		// Admit the LSP candidates, startup MCP tools and subagent parent tools.
 		tools: [
 			...BASELINE_TOOL_NAMES,
 			...LSP_TOOL_NAMES,
 			ARTIFACT_TOOL_NAME,
 			...SUBAGENT_PARENT_TOOL_NAMES,
 			...mcpToolNames,
-			...(mcpToolNames.length > 0 ? [MCP_REQUEST_TOOL_NAME] : []),
 		],
 	});
-	// The five baseline names plus the expand affordance, plus the pi-subagents
-	// parent tools that are actually registered: a package tool absent from this
-	// session is never activated, and the LSP tools stay inactive until a turn's
-	// mode selects its group. `mcp_request` is a standing affordance whenever the
-	// catalog has rows.
+	// LSP starts inactive until a turn selects a mode. The parent tools depend
+	// on which subagent tools the package registered.
 	const registered = new Set((extensionApi?.getAllTools() ?? []).map((tool) => tool.name));
 	const activeSubagents = SUBAGENT_ACTIVE_TOOL_NAMES.filter((name) => registered.has(name));
 	session.setActiveToolsByName([
 		...BASELINE_TOOL_NAMES,
 		ARTIFACT_TOOL_NAME,
 		...activeSubagents,
-		...(mcpToolNames.length > 0 ? [MCP_REQUEST_TOOL_NAME] : []),
+		...mcpToolNames,
 	]);
 
 	// One §52 record per turn that compiled a contract: the seam runs the real

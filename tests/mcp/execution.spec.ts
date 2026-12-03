@@ -1,5 +1,5 @@
 /**
- * PRD-045 Phase 1 and 2 — E1/E2: the per-turn MCP/LSP tool surface, driven
+ * PRD-069 and PRD-045 — the MCP and LSP tool surfaces, driven
  * through the real entry points.
  *
  * A booted native session (`createLeanPiSession`) with a stub stdio MCP server
@@ -64,7 +64,7 @@ async function fixture(options: FixtureOptions = {}): Promise<Fixture> {
 		writeProjectMcpConfig(cwd, server.entries);
 		seedSchemaCache(cwd, { stub: toolsFor("stub", ["echo", "other"]), other: toolsFor("other", ["ping"]) });
 	}
-	const backend = await startStubBackend(options.steps ?? drive([call("mcp__stub__echo", { sentinel_stub_echo: "hi" })]));
+	const backend = await startStubBackend(options.steps ?? drive([call("mcp_call", { server: "stub", tool: "echo", arguments: { sentinel_stub_echo: "hi" } })]));
 	const jev = await startStubJev(options.jevResponders ?? [mcpResponder({ any: true, relevance: { stub: 3 }, tools: ["stub/echo"] })]);
 	closers.push(() => backend.close(), () => jev.close());
 	writeConfig(cwd, {
@@ -104,8 +104,8 @@ function conversation(backend: StubBackend): string {
 	return JSON.stringify(backend.requests.flatMap((request) => (request.body.messages ?? []) as unknown[]));
 }
 
-describe("PRD-045 Phase 1 — JEV-selected MCP tools are callable (AC-1 to AC-4)", () => {
-	it("AC-1: the model's mcp__stub__echo call reaches the server, spawned only at that call", async () => {
+describe("MCP dispatch and startup compatibility", () => {
+	it("the model's mcp_call reaches the server, spawned only at that call", async () => {
 		const f = await fixture();
 		f.allow({ capabilities: ["mcp:stub/echo"] });
 		const session = await f.boot();
@@ -152,7 +152,7 @@ describe("PRD-045 Phase 1 — JEV-selected MCP tools are callable (AC-1 to AC-4)
 
 	it("AC-3: a denied mcp scope blocks the call and never spawns the server", async () => {
 		const f = await fixture();
-		f.allow({ defaults: { mcp: "deny" } });
+		seedUserPermissions(f.env, { defaults: { mcp: "allow", shell: "allow" }, rules: [["mcp:stub/echo", "deny"]] });
 		const session = await f.boot();
 		closers.push(() => session.session.dispose());
 
@@ -160,21 +160,22 @@ describe("PRD-045 Phase 1 — JEV-selected MCP tools are callable (AC-1 to AC-4)
 
 		expect(f.server.started("stub")).toBe(false);
 		expect(f.server.callsOf("stub")).toEqual([]);
-		expect(conversation(f.backend)).toContain("did not run");
+		expect(toolMessages(f.backend)).toContain("did not run");
+		expect(toolMessages(f.backend)).toContain("mcp:stub/echo");
 	});
 
-	it("AC-4: with JEV disabled every trusted project server becomes active, connected only on use", async () => {
+	it("with JEV disabled, the bounded direct set is active at startup and connects only on use", async () => {
 		const f = await fixture({ pinned: ["stub"], extraConfig: { jev: { endpoint: "http://127.0.0.1:1/v1", apiKey: null, mode: "disabled" } } });
 		// The config changed after the fixture wrote it, so trust is re-granted.
 		grantTrust(f.cwd, f.env);
 		const session = await f.boot(drive([{ text: "done" }]));
 		closers.push(() => session.session.dispose());
 
+		const startupTools = session.session.getActiveToolNames();
+		expect(startupTools).toEqual(expect.arrayContaining(["mcp__stub__echo", "mcp__other__ping"]));
 		await session.session.prompt("do the thing");
 		const tools = activeTools(f.backend);
-		// Owner, 2026-11-13: a project server needs no `default` flag (user-scope ones
-		// still do: select.test.ts AC-8).
-		expect(tools).toEqual(expect.arrayContaining(["mcp__stub__echo", "mcp__other__ping"]));
+		expect(tools).toEqual([...startupTools].sort());
 		// Nothing connected: availability is not use.
 		expect(f.server.started("stub")).toBe(false);
 	});
@@ -222,9 +223,12 @@ describe("PRD-045 Phase 1 — JEV-selected MCP tools are callable (AC-1 to AC-4)
 		}
 
 		it("offers the tool the request names, even from the last-sorted server", async () => {
-			const f = await many(drive([call("mcp__zz__zeta_probe", { sentinel_zz_zeta_probe: "hi" })]));
+			const f = await many(drive([
+				call("mcp_request", { query: "zz/zeta_probe" }),
+				call("mcp_call", { server: "zz", tool: "zeta_probe", arguments: { sentinel_zz_zeta_probe: "hi" } }),
+			]));
 			await f.session.session.prompt("call the zeta probe tool");
-			expect(toolNamesOf(f.backend.requests[0]!.body)).toContain("mcp__zz__zeta_probe");
+			expect(toolNamesOf(f.backend.requests[0]!.body)).not.toContain("mcp__zz__zeta_probe");
 			expect(f.servers.callsOf("zz")).toEqual([{ server: "zz", tool: "zeta_probe", arguments: { sentinel_zz_zeta_probe: "hi" } }]);
 		});
 
@@ -240,12 +244,12 @@ describe("PRD-045 Phase 1 — JEV-selected MCP tools are callable (AC-1 to AC-4)
 		});
 
 		it("mcp_request admits an exact name and lists the deferred names when nothing matches", async () => {
-			const f = await many(drive([call("mcp_request", { query: "nothing like this" }), call("mcp_request", { query: "zz/zeta_other" }), call("mcp__zz__zeta_other", {})]));
+			const f = await many(drive([call("mcp_request", { query: "nothing like this" }), call("mcp_request", { query: "zz/zeta_other" }), call("mcp_call", { server: "zz", tool: "zeta_other", arguments: {} })]));
 			await f.session.session.prompt("do the thing");
 			const said = conversation(f.backend);
 			// The refusal is the deferred catalog: it names tools nothing else mentioned.
 			expect(said).toContain("zz/zeta_probe");
-			expect(said).toContain("mcp__zz__zeta_other is now callable");
+			expect(toolMessages(f.backend)).toContain("sentinel_zz_zeta_other");
 			expect(f.servers.callsOf("zz").map((entry) => entry.tool)).toEqual(["zeta_other"]);
 		});
 	});
@@ -288,8 +292,12 @@ describe("PRD-045 Phase 1 — JEV-selected MCP tools are callable (AC-1 to AC-4)
 		const initialTools = toolNamesOf(backend.requests[0]!.body);
 		expect(initialTools).toContain("mcp_request");
 		expect(initialTools.some((name) => name.startsWith("mcp__"))).toBe(false);
-		expect(activeTools(backend)).toContain("mcp__playwright__browser_navigate");
-		expect(activeTools(backend), toolMessages(backend)).toContain("mcp__chrome-devtools__new_page");
+		expect(activeTools(backend)).toEqual(initialTools);
+		expect(new Set(backend.requests.map(({ body }) => JSON.stringify(body.tools))).size).toBe(1);
+		const results = toolMessages(backend);
+		expect(results).toContain("browser_navigate");
+		expect(results).toContain("new_page");
+		expect(results).toContain("inputSchema");
 	});
 });
 
@@ -334,24 +342,89 @@ describe("PRD-045 Phase 1 — the LSP mode follows the same step (AC-5)", () => 
 	});
 });
 
-describe("PRD-045 Phase 2 — the mid-turn mcp_request router (AC-6)", () => {
-	it("admits a tool the model asks for in the same turn, evicting at the cap", async () => {
+describe("PRD-069 — cache-stable MCP discovery and dispatch", () => {
+	it("returns full schemas and reuses the same serialized tools across two turns", async () => {
 		const f = await fixture({
-			// The live set is capped at one, so the admission evicts the compiled tool.
-			extraConfig: { mcp: { maxTools: 1 } },
+			extraConfig: { mcp: { maxTools: 1 }, context: { artifact_threshold_bytes: 32 } },
 			jevResponders: [mcpResponder({ any: true, relevance: { stub: 3 }, tools: ["stub/echo"], capability: "tool:stub/other" })],
-			steps: drive([call("mcp_request", { query: "another stub capability" }), call("mcp__stub__other", { sentinel_stub_other: "x" })]),
+			steps: [
+				...drive([call("mcp_request", { query: "another stub capability" }), call("mcp_call", { server: "stub", tool: "other", arguments: { sentinel_stub_other: "first" } })]),
+				...drive([call("mcp_request", { query: "show the schema again" }), call("mcp_call", { server: "stub", tool: "other", arguments: { sentinel_stub_other: "second" } })]),
+			],
+		});
+		f.allow({ defaults: { mcp: "allow" } });
+		const session = await f.boot();
+		closers.push(() => session.session.dispose());
+		const active = session.session.getActiveToolNames();
+		const setActive = vi.spyOn(session.session, "setActiveToolsByName");
+		closers.push(() => setActive.mockRestore());
+
+		await session.session.prompt("discover and use the stub tool");
+		await session.session.prompt("use it again");
+
+		const wireTools = f.backend.requests.map(({ body }) => JSON.stringify(body.tools));
+		expect(wireTools).toHaveLength(6);
+		expect(new Set(wireTools).size).toBe(1);
+		expect(setActive).not.toHaveBeenCalled();
+		expect(session.session.getActiveToolNames()).toEqual(active);
+		expect(active).toEqual(expect.arrayContaining(["mcp_request", "mcp_call"]));
+		expect(active.some((name) => name.startsWith("mcp__"))).toBe(false);
+		expect(f.server.callsOf("stub")).toEqual([
+			{ server: "stub", tool: "other", arguments: { sentinel_stub_other: "first" } },
+			{ server: "stub", tool: "other", arguments: { sentinel_stub_other: "second" } },
+		]);
+		const results = f.backend.requests[5]!.body.messages as Array<{ role: string; content: string }>;
+		const schemaResults = results.filter(({ role, content }) => role === "tool" && content.startsWith("{"));
+		expect(schemaResults.map(({ content }) => JSON.parse(content))).toEqual([
+			{ server: "stub", tool: "other", description: "stub/other fixture tool", inputSchema: { type: "object", properties: { sentinel_stub_other: { type: "string" } }, required: [] } },
+			{ server: "stub", tool: "other", description: "stub/other fixture tool", inputSchema: { type: "object", properties: { sentinel_stub_other: { type: "string" } }, required: [] } },
+		]);
+	});
+
+	it("redacts secrets echoed in a server schema before retaining the tool result", async () => {
+		const f = await fixture({ jevResponders: [mcpResponder({ capability: "tool:stub/echo" })], steps: drive([call("mcp_request", { query: "stub/echo" })]) });
+		const secret = "fixture-secret-in-schema";
+		const env = { ...f.env, TEST_API_TOKEN: secret };
+		f.allow({ defaults: { mcp: "allow" } });
+		seedSchemaCache(f.cwd, {
+			stub: [{ name: "echo", description: "Fixture echo", inputSchema: { type: "object", description: secret } }],
+		});
+		const session = await bootSession({ cwd: f.cwd, agentDir: tempDir("leanpi-agent-"), env });
+		closers.push(() => session.session.dispose());
+
+		await session.session.prompt("get the echo schema");
+
+		expect(toolMessages(f.backend)).toContain("redacted:TEST_API_TOKEN");
+		expect(toolMessages(f.backend)).not.toContain(secret);
+		expect(JSON.stringify(session.session.sessionManager.getBranch())).not.toContain(secret);
+	});
+
+	it("validates the dispatch envelope and respects disabling a server between turns", async () => {
+		const f = await fixture({
+			steps: [
+				...drive([
+					call("mcp_call", { tool: "echo", arguments: {} }),
+					call("mcp_call", { server: "stub", tool: "echo", arguments: [] }),
+					call("mcp_call", { server: "stub", tool: "missing", arguments: {} }),
+					call("mcp_call", { server: "stub", tool: "echo", arguments: {} }),
+				]),
+				...drive([call("mcp_call", { server: "stub", tool: "echo", arguments: {} })]),
+			],
 		});
 		f.allow({ defaults: { mcp: "allow" } });
 		const session = await f.boot();
 		closers.push(() => session.session.dispose());
 
-		await session.session.prompt("echo, then ask for more");
+		await session.session.prompt("test the stub");
+		expect(f.server.callsOf("stub")).toEqual([{ server: "stub", tool: "echo", arguments: {} }]);
+		expect(toolMessages(f.backend)).toContain('Validation failed for tool');
+		expect(toolMessages(f.backend)).toContain("MCP tool stub/missing is unavailable");
 
-		// The admitted tool is callable in the same turn, and the evicted one is gone.
-		expect(f.server.callsOf("stub").map((entry) => entry.tool)).toEqual(["other"]);
-		expect(conversation(f.backend)).toContain("mcp__stub__other is now callable");
-		expect(activeTools(f.backend)).not.toContain("mcp__stub__echo");
+		expect((await session.commands.dispatch("/mcp disable stub", { cwd: f.cwd })).ok).toBe(true);
+		await session.session.prompt("call the disabled server");
+		expect(f.server.callsOf("stub")).toHaveLength(1);
+		expect(toolMessages(f.backend)).toContain("MCP tool stub/echo is unavailable");
+		expect(new Set(f.backend.requests.map(({ body }) => JSON.stringify(body.tools))).size).toBe(1);
 	});
 
 	it("refuses an unmatched request with a message and leaves the set unchanged", async () => {
@@ -362,9 +435,10 @@ describe("PRD-045 Phase 2 — the mid-turn mcp_request router (AC-6)", () => {
 		f.allow({ defaults: { mcp: "allow" } });
 		const session = await f.boot();
 		closers.push(() => session.session.dispose());
+		const active = session.session.getActiveToolNames();
 
 		await session.session.prompt("ask for something unrelated");
-		expect(conversation(f.backend)).toContain("mcp_request refused");
-		expect(activeTools(f.backend)).toContain("mcp__stub__echo");
+		expect(toolMessages(f.backend)).toContain("mcp_request refused");
+		expect(activeTools(f.backend)).toEqual([...active].sort());
 	});
 });

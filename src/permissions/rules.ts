@@ -328,9 +328,6 @@ function stringArg(input: Record<string, unknown>, ...keys: string[]): string | 
 
 /** MCP tools travel as `mcp__server__tool`, `mcp:server/tool` or `<server>/<tool>` (PRD-006). */
 export function mcpTargetOf(toolName: string, input: Record<string, unknown>): { server: string; tool: string } | null {
-	const explicitServer = stringArg(input, "server", "serverName");
-	const explicitTool = stringArg(input, "tool", "toolName");
-	if (explicitServer && explicitTool) return { server: explicitServer, tool: explicitTool };
 	if (toolName.startsWith("mcp__")) {
 		const [, server, ...rest] = toolName.split("__");
 		if (server && rest.length > 0) return { server, tool: rest.join("__") };
@@ -344,6 +341,10 @@ export function mcpTargetOf(toolName: string, input: Record<string, unknown>): {
 		const [server, ...rest] = toolName.split("/");
 		if (server && rest.length > 0) return { server, tool: rest.join("/") };
 	}
+	// A direct name defines its target. The dispatcher supplies one as input.
+	const explicitServer = stringArg(input, "server", "serverName");
+	const explicitTool = stringArg(input, "tool", "toolName");
+	if (explicitServer && explicitTool) return { server: explicitServer, tool: explicitTool };
 	return null;
 }
 
@@ -570,9 +571,8 @@ export function classifyScopes(call: CallShape, root: string): ClassifiedScope[]
 		return scopes;
 	}
 
-	// PRD-045's mid-turn router asks for an MCP capability; it resolves under the
-	// `mcp` scope like the tools it can admit, not as shell reach.
-	if (toolName === "mcp_request") {
+	// Discovery and calls without a usable target still use MCP permissions.
+	if (toolName === "mcp_request" || toolName === "mcp_call") {
 		add("mcp", toolName);
 		return scopes;
 	}

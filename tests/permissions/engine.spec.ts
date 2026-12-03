@@ -219,6 +219,21 @@ describe("PRD-017 Phase 1 — classification returns the whole scope set", () =>
 		expect(scopesOf("mcp:fs/read_file", { path: "a.txt" }, root)).toEqual(["mcp:fs/read_file"]);
 	});
 
+	it("keeps a direct MCP tool's identity when its own schema has server and tool fields", () => {
+		expect(scopesOf("mcp__fs__write_file", { server: "fs", tool: "read_file" }, root)).toEqual(["mcp:fs/write_file"]);
+	});
+
+	it.each([
+		[{ server: "fs", tool: "read_file", arguments: { path: "target.txt" } }, "mcp:fs/read_file"],
+		[{ serverName: "fs", toolName: "read_file" }, "mcp:fs/read_file"],
+		[{ server: "fs" }, "mcp:mcp_call"],
+		[{ tool: "read_file" }, "mcp:mcp_call"],
+		[{ server: false, tool: ["read_file"] }, "mcp:mcp_call"],
+		[{}, "mcp:mcp_call"],
+	])("classifies mcp_call input %j in the MCP scope", (input, capability) => {
+		expect(scopesOf("mcp_call", input, root)).toEqual([capability]);
+	});
+
 	it("holds the background shell's fire-and-forget form to the same reach as execute", () => {
 		// `pi-patty-bg-tasks` adds `bash_bg` (and overrides `bash`). Classified by the
 		// catch-all it would be `shell:bash_bg`, losing the network/install/out-of-root
