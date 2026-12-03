@@ -15,10 +15,11 @@
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import { backgroundTasksAdapter, compactUiAdapter, type BackgroundPi } from "../../src/cli/background.js";
-import { EDIT_PREFERENCE } from "../../src/core/tools.js";
+import { baselineToolDefinitions, EDIT_PREFERENCE } from "../../src/core/tools.js";
 
 type BundledTool = {
 	name: string;
+	promptGuidelines?: string[];
 	execute?: (id: string, params: Record<string, unknown>, signal: undefined, onUpdate: undefined, ctx: unknown) => Promise<{ content?: Array<{ type?: string; text?: string }> }>;
 };
 
@@ -197,4 +198,13 @@ describe("the compact UI's read, edit and write in the system prompt", () => {
 		for (const name of ["read", "edit", "write"]) expect(tools).not.toMatch(new RegExp(`^- ${name}: `, "m"));
 		expect(text).not.toContain(EDIT_PREFERENCE);
 	}, 30_000);
+});
+
+it("steers routine file reads and searches toward dedicated tools in both UIs", async () => {
+	const baseline = baselineToolDefinitions(process.cwd());
+	expect(baseline.find(({ name }) => name === "read")?.promptGuidelines?.join(" ")).toContain("read");
+	expect(baseline.find(({ name }) => name === "search")?.promptGuidelines?.join(" ")).toContain("search");
+	const bash = await bundledBash();
+	expect(bash.promptGuidelines?.join(" ")).toContain("Use search to find text");
+	expect(bash.promptGuidelines?.join(" ")).toContain("Use read to inspect files");
 });

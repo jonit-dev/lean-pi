@@ -1982,6 +1982,8 @@ High-consequence actions require higher confidence thresholds.
 
 ---
 
+**Subagent and todo input recovery (PRD-071) — SHOULD:** Match common subagent aliases to agents in the current scope, preserve exact selectors, and repair invalid provider prefixes when a configured model provides an unambiguous match. Accept 1-based todo insertion IDs and repeat completion without changing state. Prefer the built-in read and search tools for file inspection.
+
 # 52. Cost Telemetry
 
 Every run SHOULD record:

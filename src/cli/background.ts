@@ -22,7 +22,7 @@
  * Every other registration — `bash_bg`, `jobs`, `job_decide`, `monitor`, Ctrl+B,
  * `/bg` — forwards untouched.
  */
-import { baselineToolDefinitions, normalizeTimeoutSeconds, YIELDED_TOOL_NAMES } from "../core/tools.js";
+import { baselineToolDefinitions, normalizeTimeoutSeconds, READ_PREFERENCE, SEARCH_PREFERENCE, YIELDED_TOOL_NAMES } from "../core/tools.js";
 
 export { MS_TIMEOUT_THRESHOLD } from "../core/tools.js";
 export const MAX_FOREGROUND_TIMEOUT_SECONDS = 300;
@@ -82,6 +82,8 @@ function boundForegroundTimeout(tool: BackgroundTool): BackgroundTool {
 		...tool,
 		promptGuidelines: [
 			...(tool.promptGuidelines ?? []).filter((guideline) => !guideline.includes("poll with an `until` loop")),
+			SEARCH_PREFERENCE,
+			READ_PREFERENCE,
 			"Keep foreground bash timeouts at or below 300 seconds. For long builds, CI waits, or polls, use run_in_background: true with jobs action='attach', or use monitor.",
 		],
 		async execute(...args: unknown[]): Promise<BackgroundToolResult> {
@@ -195,9 +197,9 @@ function compactBashRow(): Row | undefined {
 function withPromptText(tool: BackgroundTool, argv: readonly string[]): BackgroundTool {
 	// A `--no-builtin-tools` turn (Studio's plan turn) keeps them out of the prompt.
 	if (argv.includes("--no-builtin-tools") || argv.includes("-nbt")) return tool;
-	if (!YIELDED_TOOL_NAMES.includes(tool.name) || tool.promptSnippet) return tool;
+	if (!YIELDED_TOOL_NAMES.includes(tool.name)) return tool;
 	const own = baselineToolDefinitions(process.cwd()).find((definition) => definition.name === tool.name);
-	return { ...tool, promptSnippet: own?.promptSnippet, promptGuidelines: own?.promptGuidelines };
+	return { ...tool, promptSnippet: tool.promptSnippet ?? own?.promptSnippet, promptGuidelines: [...new Set([...(tool.promptGuidelines ?? []), ...(own?.promptGuidelines ?? [])])] };
 }
 
 /** Runs `pi-claude-code-ui` unchanged, keeping a copy of its `bash` row. */

@@ -62,12 +62,19 @@ export function boundedCommand(definition: ToolDefinition, seconds: number = COM
 /** Live Studio build-main-4 edited files through heredocs while `edit` was available. */
 export const EDIT_PREFERENCE = "Change project files with edit and write, not bash or execute heredocs, python3, perl or sed.";
 
+export const SEARCH_PREFERENCE = "Use search to find text in project files.";
+export const READ_PREFERENCE = "Use read to inspect files and page through long results.";
+
+const TOOL_PREFERENCES = { edit: EDIT_PREFERENCE, read: READ_PREFERENCE, search: SEARCH_PREFERENCE } as const;
+
 export function baselineToolDefinitions(cwd: string): ToolDefinition[] {
 	const definitions: ToolDefinition[] = [];
 	for (const name of BASELINE_TOOL_NAMES) {
 		const raw = BASELINE_TOOL_MAP[name](cwd) as unknown as ToolDefinition;
 		const definition = raw.name === name ? raw : { ...raw, name, label: name };
-		definitions.push(name === "execute" ? boundedCommand(definition) : name === "edit" ? { ...definition, promptGuidelines: [...(definition.promptGuidelines ?? []), EDIT_PREFERENCE] } : definition);
+		if (name === "execute") definitions.push(boundedCommand(definition));
+		else if (name === "write") definitions.push(definition);
+		else definitions.push({ ...definition, promptGuidelines: [...(definition.promptGuidelines ?? []), TOOL_PREFERENCES[name]] });
 	}
 	return definitions;
 }

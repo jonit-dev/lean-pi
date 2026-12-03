@@ -73,7 +73,7 @@ export function registerTodoTool(pi: ExtensionAPI, deps: TodoToolDeps): void {
 /** The tool's schema, as TypeBox, matching `TODO_UPDATE_TOOL.parameters`. */
 const UPDATE_PARAMETERS = Type.Object(
 	{
-		id: Type.String({ description: "the item's id, as shown at the start of its row in the todo block" }),
+		id: Type.String({ description: "the item's displayed ID or its 1-based insertion number as a string" }),
 		status: Type.Union(TODO_UPDATE_STATUSES.map((status) => Type.Literal(status)), { description: "the item's new status" }),
 		reason: Type.Optional(Type.String({ description: "why it is blocked; only used with `blocked`" })),
 	},

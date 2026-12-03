@@ -83,7 +83,12 @@ export function nextItemId(items: readonly TodoItem[]): string {
 }
 
 export function findItem(items: readonly TodoItem[], id: string): TodoItem | undefined {
-	return items.find((item) => item.id === id);
+	const literal = items.find((item) => item.id === id);
+	if (literal || !/^[1-9]\d*$/.test(id)) return literal;
+	const index = Number(id) - 1;
+	if (!Number.isSafeInteger(index)) return undefined;
+	const slug = slugAt(index);
+	return items.find((item) => item.id === slug);
 }
 
 export function activeItem(items: readonly TodoItem[]): TodoItem | undefined {
@@ -148,7 +153,7 @@ export function refusalFor(item: TodoItem, verdict: TodoGateVerdict): string {
 export async function completeItem(items: TodoItem[], id: string, gate?: TodoGate): Promise<TransitionResult> {
 	const item = findItem(items, id);
 	if (!item) return unknown(items, id);
-	if (item.status === "done") return { ok: false, text: `${item.id} is already done` };
+	if (item.status === "done") return { ok: true, text: `${item.id} is already done` };
 	if (item.status === "dropped") return { ok: false, text: `${item.id} was dropped` };
 	if (item.criterion !== undefined) {
 		const verdict = gate ? await gate.verdict(item.criterion) : undefined;
