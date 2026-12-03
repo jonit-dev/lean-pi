@@ -29,14 +29,14 @@ import { commandRegistry, type CommandContext, type CommandRegistry } from "./co
 import { registerJevCommands } from "./commands/jev.js";
 import { registerThinkingFoldCommand } from "./commands/thinking-fold.js";
 import { registerSubagentsLimitCommand } from "./commands/subagents-limit.js";
-import { apiKeyFor, ConfigError, loadConfig, toPiConfigValue, writeSkillsState } from "./core/config.js";
+import { apiKeyFor, ConfigError, loadConfig, parseContext, toPiConfigValue, writeSkillsState } from "./core/config.js";
 import { buildStaticPrefix } from "./core/instructions/prefix.js";
 import { LEANPI_EXTENSION_NAME, LEANPI_VERSION } from "./core/package-info.js";
 import { clearCapabilityProviders, compileRecordOf, registerCapabilityProvider, setCompilerContext } from "./compiler/index.js";
 import { beginThinkingInstall, clearRoutePins, consumeInstalledThinkingLevel, endThinkingInstall, isThinkingInstall, noteInstalledThinkingLevel, routePins, setRoutePins } from "./compiler/pins.js";
 import { installPermissionGuard, loadPermissionState, registerPermissionsCommand } from "./permissions/index.js";
 import { registerCostCommand } from "./telemetry/index.js";
-import { createToolSurface, mcpRequestDefinition, mcpToolName, registerMcpCommand, registerMcpDisclosure, resolveVendorServers, MCP_REQUEST_TOOL_NAME } from "./mcp/index.js";
+import { createToolSurface, mcpCallDefinition, mcpRequestDefinition, mcpToolDefinitions, registerMcpCommand, registerMcpDisclosure, resolveVendorServers, selectMcpTools, MCP_REQUEST_TOOL_NAME } from "./mcp/index.js";
 import type { McpPool, SelectedMcpTool } from "./mcp/index.js";
 import { createSessionHost, registerCommandSurface, PRD_OWNED_COMMANDS, type CommandSurface } from "./commands/index.js";
 import { ensureGitIgnored, registerRuntimeVerifiers, worktreePermissionPrompt } from "./runtime/index.js";
@@ -55,7 +55,8 @@ import {
 	type RunVerdict,
 } from "./telemetry/index.js";
 import { createArtifactStore, type ArtifactStore } from "./context/artifacts.js";
-import { dropRefusedImages } from "./context/image-refusal.js";
+import { compressToolImages, pruneImageHighWater } from "./context/image-budget.js";
+import { dropRefusedImages, normalizeImageRefusal } from "./context/image-refusal.js";
 import type { WorkingStateSources } from "./context/working-state.js";
 import { reduceToolOutput } from "./rtk/index.js";
 import {
@@ -105,6 +106,7 @@ import type { CredentialEnv } from "./jev/credentials.js";
 import { isModelRole, isThinkingLevel, type BackendRef, type JevProvider, type LeanPiConfig, type ModelRole } from "./core/types.js";
 import { traceChildStartup } from "./cli/startup-trace.js";
 import { SUBAGENT_ACTIVE_TOOL_NAMES, SUBAGENT_PARENT_TOOL_NAMES, prepareSubagents, subagentsFactory, type CapturedLimit } from "./subagents/index.js";
+import { ensureRetryDefaults, RETRY_DEFAULTS } from "./cli/launch.js";
 import { registerSubagentRouting } from "./subagents/route.js";
 import { resetSubagentCard } from "./subagents/card.js";
 import { resetAgentRunners } from "./subagents/agents.js";
@@ -169,13 +171,9 @@ export interface LeanPiActivation {
 	readonly workingStateSources: WorkingStateSources;
 	/** The JEV control plane, handed to lanes by reference — never a tool. */
 	readonly jev: JevClient;
-	/**
-	 * PRD-045: candidate MCP tool names from the runtime catalog. The SDK path's
-	 * tool allowlist admits them, so a tool the tool-surface lane registers later
-	 * is not filtered out of Pi's registry.
-	 */
+	/** The MCP tools registered at startup, available after mcpReady. */
 	mcpToolNames(): string[];
-	/** Resolves when the project's MCP discovery has finished, so the names are complete. */
+	/** Resolves when the startup MCP tool set is registered. */
 	mcpReady(): Promise<void>;
 	/**
 	 * PRD-041: record the limit `subagentsFactory` captured for this session so
@@ -359,15 +357,20 @@ function installToolOutputPipeline(
 			.filter((part): part is { type: "text"; text: string } => part.type === "text")
 			.map((part) => part.text)
 			.join("\n");
-		if (text.length === 0) return undefined;
-		const reduced = await reduceToolOutput(
-			{ output: text, kind: event.toolName, sourceRef: `${event.toolName}:${event.toolCallId}` },
-			{ store: deps.artifacts, config: deps.config, cwd: deps.cwd, jev: deps.jev },
-		);
-		if (reduced.text === text) return undefined;
-		// The non-text parts keep their position; only the text channel is reduced.
-		const rest = event.content.filter((part) => part.type !== "text");
-		return { content: [{ type: "text" as const, text: reduced.text }, ...rest] };
+		const input = { output: text, kind: event.toolName, sourceRef: `${event.toolName}:${event.toolCallId}` };
+		if (text.length > 0 && event.toolName === MCP_REQUEST_TOOL_NAME) {
+			// The model needs the full schema in context to build its next call.
+			deps.artifacts.capture(input);
+			return undefined;
+		}
+		const reduced = text.length === 0 ? undefined : await reduceToolOutput(input, { store: deps.artifacts, config: deps.config, cwd: deps.cwd, jev: deps.jev });
+		const textChanged = reduced !== undefined && reduced.text !== text;
+		const content = textChanged
+			? [{ type: "text" as const, text: reduced.text }, ...event.content.filter((part) => part.type !== "text")]
+			: event.content;
+		const compressed = await compressToolImages(content, deps.artifacts, deps.config.context, input.sourceRef);
+		if (!compressed && !textChanged) return undefined;
+		return { content: compressed ?? content, ...(textChanged ? {} : { structuredContent: event.structuredContent }) };
 	});
 }
 
@@ -1011,7 +1014,7 @@ function installTurnHooks(
 		if (!owns && (manualPin || context.contract)) {
 			// A pin is the operator's explicit choice and is never rerouted. Without
 			// one, a backend that refused the previous turn is skipped down the role
-			// ladder, so a 429 on the session model costs one failed turn, not the
+			// ladder, so quota exhaustion on the session model costs one failed turn, not the
 			// session.
 			const chosen = manualPin ? undefined : resolveRoleAvoiding(deps.config, context.contract!.routing.executor_class, (backend) => sessionLimits.isLimited(backend));
 			const ref = manualPin ?? chosen!.ref;
@@ -1158,27 +1161,41 @@ function installTurnHooks(
 		settledMessages.push(...event.messages);
 	});
 
+	pi.on("message_end", normalizeImageRefusal);
 	pi.on("agent_before_settle", async (event, ctx) => {
 		const unblocked = dropRefusedImages(event, ctx);
 		if (unblocked) return unblocked;
+		const imageEdits = pruneImageHighWater(event, deps.config.context);
+		const pruned = imageEdits.length ? { entries: [...event.entries, ...imageEdits] } : undefined;
 		const run = pendingRun;
-		if (!run) return;
-		// Judged here, after Pi's own auto-retry, not per attempt in `agent_end`: a
-		// transient 429 Pi recovered on the same backend is not a limit to route around.
+		if (!run) return pruned;
+		// Pi has already tried its abortable backoff when this boundary runs.
 		const last = [...settledMessages].reverse().find((message) => message.role === "assistant");
-		if (!last || classifyAssistantFailure(last)?.kind !== "limit") return;
-		if (!run.pinned && run.backend !== undefined) sessionLimits.mark(run.backend);
-		if (run.pinned || routePins().model || run.retried) return;
-		const chosen = resolveRoleAvoiding(deps.config, run.context.contract?.routing.executor_class ?? run.context.role, (backend) => sessionLimits.isLimited(backend));
-		if (chosen.ref.backend === run.backend || sessionLimits.isLimited(chosen.ref.backend)) return;
+		const failure = last && classifyAssistantFailure(last);
+		if (!failure || failure.kind === "auth") return pruned;
+		const transient = failure.kind === "transient_rate_limit";
+		if (!transient && !run.pinned && run.backend !== undefined) sessionLimits.mark(run.backend);
+		const canFallback = !run.pinned && !routePins().model && !run.retried;
+		if (!transient && !canFallback) return pruned;
 		const failed = [...ctx.sessionManager.getBranch()].reverse().find((entry) => entry.type === "message" && entry.message.role === "assistant");
-		const model = ctx.modelRegistry.find(piProviderFor(chosen.ref), chosen.ref.model);
-		if (!failed || !model || !(await pi.setModel(model))) return;
+		if (!failed) return pruned;
+		// Pi already omits the failed attempt when Escape cancels its retry delay.
+		if (transient && !event.context.contextEntries.some((entry) => entry.sourceEntry.id === failed.id && entry.messages.length > 0)) return pruned;
+		const ref = canFallback ? resolveRoleAvoiding(deps.config, run.context.contract?.routing.executor_class ?? run.context.role,
+			(backend) => backend === run.backend || sessionLimits.isLimited(backend), { nativeOnly: transient })?.ref : undefined;
+		const model = ref && ref.backend !== run.backend && !sessionLimits.isLimited(ref.backend)
+			? ctx.modelRegistry.find(piProviderFor(ref), ref.model)
+			: undefined;
+		if (!ref || !model || !(await pi.setModel(model))) {
+			if (transient) ctx.ui.notify("session model is still rate-limited after retries", "warning");
+			return pruned;
+		}
 		run.retried = true;
-		run.backend = chosen.ref.backend;
-		fallbackNotice = `session quota exceeded; retrying this turn on ${chosen.ref.backend}/${chosen.ref.model}`;
+		run.backend = ref.backend;
+		const reason = transient ? "session model is rate-limited" : "session quota exceeded";
+		fallbackNotice = `${reason}; retrying this turn on ${ref.backend}/${ref.model}`;
 		// Keep the refusal in raw history while restoring the original runnable request.
-		return { entries: [...event.entries, { type: "context_edit" as const, targetId: failed.id, replacement: null }], continue: true };
+		return { entries: [...(pruned?.entries ?? event.entries), { type: "context_edit" as const, targetId: failed.id, replacement: null }], continue: true };
 	});
 
 	// A fallback may emit two agent_end events; bill and classify the settled turn once.
@@ -1296,7 +1313,10 @@ export function activate(pi: ExtensionAPI, options: ActivateOptions = {}): LeanP
 		for (const name of commandRegistry.list()) commandRegistry.unregister(name);
 	}
 	const commands = options.commands ?? commandRegistry;
-	const config = options.config ?? loadConfig(cwd, {}, env);
+	// Older SDK callers can supply a parsed config that predates image budgets.
+	const config = options.config
+		? { ...options.config, context: parseContext(options.config.context) }
+		: loadConfig(cwd, {}, env);
 	// PRD-048 Phase 2: a Manual pick carries across a restart with the model pin,
 	// the hand-picked effort or both; `remember_manual_model: false` keeps it
 	// session-only. Restored once, here, not per session-start reload — a fresh
@@ -1481,27 +1501,32 @@ export function activate(pi: ExtensionAPI, options: ActivateOptions = {}): LeanP
 			return selection.skills;
 		},
 	});
-	// A cold project's servers are discovered in the background from activation,
-	// so startup does not wait; the first selection awaits whatever is left.
-	void mcpRuntime.discover();
-	registerMcpDisclosure({ cwd, config, home: env.HOME ?? homedir(), client: jev, catalog: () => mcpRuntime.catalog(), ready: mcpRuntime.discover });
-	// PRD-045: the per-turn tool surface. Created once per activation — the
-	// registered-name set must not leak into a second session — and shared by the
-	// tool-surface lane and the mid-turn `mcp_request` tool.
-	const toolSurface = createToolSurface(pi, mcpRuntime.pool);
-	/** Candidate MCP tool names from the live catalog; empty with no usable config. */
-	const mcpToolNames = (): string[] => {
-		const catalog = mcpRuntime.catalog();
-		return [
-			...catalog.tools.map((record) => mcpToolName(record.server, record.tool)),
-			...catalog.entries.filter((entry) => entry.bundled && entry.enabled).map((entry) => mcpToolName(entry.name, "*")),
-		];
+	const reportMcpSetupFailure = (error: unknown): void => {
+		process.stderr.write(`leanpi: MCP setup failed: ${error instanceof Error ? error.message : String(error)}\n`);
 	};
-	// A machine with no MCP config gains no extra tool; a project server that is
-	// still being discovered has no rows yet, but it will.
-	if (mcpToolNames().length > 0 || mcpRuntime.catalog().entries.some((entry) => entry.enabled && entry.scope === "project")) {
-		pi.registerTool(mcpRequestDefinition({ surface: toolSurface, pool: mcpRuntime.pool, catalog: () => mcpRuntime.catalog(), config, cwd, client: jev }));
+	const discovery = mcpRuntime.discover().catch(reportMcpSetupFailure);
+	const ready = () => discovery;
+	registerMcpDisclosure({ cwd, config, home: env.HOME ?? homedir(), client: jev, catalog: mcpRuntime.catalog, ready });
+	const toolSurface = createToolSurface(pi);
+	const startupCatalog = mcpRuntime.catalog();
+	const mcpNames: string[] = [];
+	if (startupCatalog.entries.some((entry) => entry.enabled)) {
+		const deps = { pool: mcpRuntime.pool, catalog: mcpRuntime.catalog, config, cwd, client: jev, ready };
+		for (const definition of [mcpRequestDefinition(deps), mcpCallDefinition(deps)]) {
+			pi.registerTool(definition);
+			mcpNames.push(definition.name);
+		}
 	}
+	// Only JEV-off sessions wait at boot, to preserve the bounded direct set.
+	const mcpReady = jev.getMode() === "disabled" && startupCatalog.maxTools > 0
+		? discovery.then(async () => {
+			const { tools } = await selectMcpTools({ catalog: mcpRuntime.catalog(), request: "", config, cwd });
+			for (const definition of mcpToolDefinitions(tools, mcpRuntime.pool)) {
+				pi.registerTool(definition);
+				mcpNames.push(definition.name);
+			}
+		}).catch(reportMcpSetupFailure)
+		: Promise.resolve();
 	registerCapabilityProvider(createLspProvider({ config, root: cwd, env }));
 	// PRD-019 at PRD-014's boundary: capture every tool result into the artifact
 	// store, then hand the executor the reduced or raw text the configured mode
@@ -1757,8 +1782,8 @@ export function activate(pi: ExtensionAPI, options: ActivateOptions = {}): LeanP
 		observeTurn,
 		todo: todoCarrier,
 		workingStateSources,
-		mcpToolNames,
-		mcpReady: mcpRuntime.discover,
+		mcpToolNames: () => [...mcpNames],
+		mcpReady: () => mcpReady,
 		registerLane(lane) {
 			registerTurnLane(lane);
 		},
@@ -1820,6 +1845,8 @@ export async function createLeanPiSession(options: CreateLeanPiSessionOptions = 
 	const cwd = options.cwd ?? process.cwd();
 	// Upstream's global settings use getAgentDir independently of this SDK path.
 	const agentDir = options.agentDir ?? getAgentDir();
+	if (!options.settingsManager || options.agentDir !== undefined) ensureRetryDefaults(agentDir);
+	const retryOverride = options.settingsManager?.getSettings().retry;
 	// One manager for resource discovery and the session's own loader: Pi's
 	// canonical-path merge then dedupes LeanPi's selected upstream entry against
 	// any copy the same settings already expose.
@@ -1861,6 +1888,10 @@ export async function createLeanPiSession(options: CreateLeanPiSessionOptions = 
 			],
 		},
 	});
+	// Pi reloads settings during resource discovery, discarding in-memory overrides.
+	if (retryOverride !== undefined || settingsManager.getSettings().retry === undefined) {
+		settingsManager.applyOverrides({ retry: retryOverride ?? RETRY_DEFAULTS });
+	}
 	if (!activation) {
 		const loadErrors = services.resourceLoader.getExtensions().errors.map((failure) => `${failure.path}: ${failure.error}`);
 		const diagnostics = services.diagnostics.filter((entry) => entry.type === "error").map((entry) => entry.message);
@@ -1889,9 +1920,6 @@ export async function createLeanPiSession(options: CreateLeanPiSessionOptions = 
 	}
 
 	const sessionManager = options.sessionManager ?? SessionManager.inMemory();
-	// PRD-045: the MCP tools are registered per turn, so the SDK allowlist has to
-	// name them up front or Pi's registry refresh filters them out. The mid-turn
-	// Bundled servers are discovered on demand, so their names are wildcarded.
 	await loaded.mcpReady();
 	const mcpToolNames = loaded.mcpToolNames();
 	const { session } = await createAgentSessionFromServices({
@@ -1899,32 +1927,24 @@ export async function createLeanPiSession(options: CreateLeanPiSessionOptions = 
 		sessionManager,
 		model,
 		noTools: "builtin",
-		// The allowlist admits the LSP tools, the MCP tools the lane may register and
-		// the pi-subagents parent tools to the registry; the per-turn surface decides
-		// which of them are active, and the subagents factory decides which parent
-		// tools are. They start inactive (§15), exactly as the LSP tool tests boot
-		// their session.
+		// Admit the LSP candidates, startup MCP tools and subagent parent tools.
 		tools: [
 			...BASELINE_TOOL_NAMES,
 			...LSP_TOOL_NAMES,
 			ARTIFACT_TOOL_NAME,
 			...SUBAGENT_PARENT_TOOL_NAMES,
 			...mcpToolNames,
-			...(mcpToolNames.length > 0 ? [MCP_REQUEST_TOOL_NAME] : []),
 		],
 	});
-	// The five baseline names plus the expand affordance, plus the pi-subagents
-	// parent tools that are actually registered: a package tool absent from this
-	// session is never activated, and the LSP tools stay inactive until a turn's
-	// mode selects its group. `mcp_request` is a standing affordance whenever the
-	// catalog has rows.
+	// LSP starts inactive until a turn selects a mode. The parent tools depend
+	// on which subagent tools the package registered.
 	const registered = new Set((extensionApi?.getAllTools() ?? []).map((tool) => tool.name));
 	const activeSubagents = SUBAGENT_ACTIVE_TOOL_NAMES.filter((name) => registered.has(name));
 	session.setActiveToolsByName([
 		...BASELINE_TOOL_NAMES,
 		ARTIFACT_TOOL_NAME,
 		...activeSubagents,
-		...(mcpToolNames.length > 0 ? [MCP_REQUEST_TOOL_NAME] : []),
+		...mcpToolNames,
 	]);
 
 	// One §52 record per turn that compiled a contract: the seam runs the real

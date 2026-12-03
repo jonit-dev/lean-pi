@@ -3,6 +3,11 @@
  *
  * Pi names a loaded extension after its file, so attaching `dist/index.js`
  * puts `[Extensions] dist` on the user's first screen. This file exists so the
- * name reads `leanpi`; it adds nothing else.
+ * name reads `leanpi`.
  */
-export { default } from "./index.js";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import attach from "./index.js";
+
+export default async function leanpi(pi: ExtensionAPI): Promise<void> {
+	await attach(pi).mcpReady();
+}

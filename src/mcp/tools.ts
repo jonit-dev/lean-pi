@@ -1,19 +1,6 @@
 /**
- * Selected MCP tools as Pi tool definitions (PRD-006 Phase 4's invocation
- * surface) and the per-turn tool surface that puts them on the model's reach
- * (PRD-045).
- *
- * The name is `mcp__<server>__<tool>`, which is the shape PRD-017's classifier
- * already resolves `mcp:<server>/<tool>` scopes from — so an MCP call reaches the
- * *same* dispatch guard as every other tool and no second permission check
- * exists in this module. `execute` is the one place a connection is opened: the
- * pool spawns on first use, which is what makes disclosure lazy end to end.
- *
- * The surface is one step, shared by both turn entry points: register the turn's
- * selected tools once, then set the active set to them plus the LSP mode's
- * group. A tool the guard would `ask` or `deny` is still on the surface — the
- * guard decides, not this module — but a vendor harness, which cannot prompt, is
- * handed only what resolves to `allow`.
+ * Pi tool definitions for MCP discovery and invocation. Both use the session's
+ * existing dispatch guard and the same lazily connected MCP pool.
  */
 import type { AgentToolResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -26,8 +13,8 @@ import { readSchemaCache, writeServerSchemas, type McpCatalog, type McpServerEnt
 import type { McpPool } from "./client.js";
 import { fallbackServers, mcpToolId, requestCapability, type JevSelector, type SelectedMcpTool } from "./select.js";
 
-/** The mid-turn router's tool name (PRD-045 Phase 2). */
 export const MCP_REQUEST_TOOL_NAME = "mcp_request";
+export const MCP_CALL_TOOL_NAME = "mcp_call";
 
 export function mcpToolName(server: string, tool: string): string {
 	return `mcp__${server}__${tool}`;
@@ -38,6 +25,15 @@ export function isMcpToolName(name: string): boolean {
 	return name.startsWith("mcp__");
 }
 
+async function executeMcpTool(pool: McpPool, server: string, tool: string, args: Record<string, unknown>): Promise<AgentToolResult<unknown>> {
+	const result = await pool.callTool(server, tool, args);
+	return {
+		content: result.content as AgentToolResult<unknown>["content"],
+		details: { server, tool },
+		...(result.isError ? { isError: true } : {}),
+	};
+}
+
 export function mcpToolDefinition(tool: SelectedMcpTool, pool: McpPool): ToolDefinition {
 	const parameters = (tool.inputSchema ?? {}) as Record<string, unknown>;
 	return {
@@ -45,14 +41,7 @@ export function mcpToolDefinition(tool: SelectedMcpTool, pool: McpPool): ToolDef
 		label: `${tool.server}/${tool.tool}`,
 		description: tool.description || `MCP tool ${tool.server}/${tool.tool}`,
 		parameters: Object.keys(parameters).length > 0 ? (parameters as never) : (Type.Object({}) as never),
-		execute: async (_id: string, params: Record<string, unknown>): Promise<AgentToolResult<unknown>> => {
-			const result = await pool.callTool(tool.server, tool.tool, params);
-			return {
-				content: result.content as AgentToolResult<unknown>["content"],
-				details: { server: tool.server, tool: tool.tool },
-				...(result.isError ? { isError: true } : {}),
-			};
-		},
+		execute: async (_id: string, args: Record<string, unknown>) => executeMcpTool(pool, tool.server, tool.tool, args),
 	} as unknown as ToolDefinition;
 }
 
@@ -61,121 +50,73 @@ export function mcpToolDefinitions(tools: SelectedMcpTool[], pool: McpPool): Too
 	return tools.map((tool) => mcpToolDefinition(tool, pool));
 }
 
-// ---------------------------------------------------------------------------
-// The per-turn tool surface (PRD-045 Phase 1)
-// ---------------------------------------------------------------------------
-
-/**
- * The Pi surface the lane edits. Narrower than `ExtensionAPI` on purpose: the
- * lane needs the registry and the active set, nothing else.
- */
+/** The turn lane owns only the LSP portion of Pi's active tools. */
 export interface ToolSurfaceHost {
 	getActiveTools?(): string[];
 	setActiveTools?(names: string[]): void;
-	registerTool(definition: ToolDefinition): void;
 }
 
 export interface ToolSurface {
-	/** The tools this turn selected, in admission order. */
-	live(): SelectedMcpTool[];
-	/** The LSP mode of the current turn. */
-	mode(): LspMode;
-	/**
-	 * Register this turn's tools (once each, for the activation's lifetime) and
-	 * set the active set: the baseline/artifact/subagent names already active, this
-	 * turn's MCP names, and the LSP group for `lspMode`. Returns the active names.
-	 */
-	apply(tools: SelectedMcpTool[], lspMode?: LspMode): string[];
+	apply(mode: LspMode): void;
 }
 
-export function createToolSurface(host: ToolSurfaceHost, pool: McpPool): ToolSurface {
-	// Per activation, never module-global: a second session in one process must
-	// not inherit the first one's registered names.
-	const registered = new Set<string>();
-	let live: SelectedMcpTool[] = [];
-	let mode: LspMode = "LSP_OFF";
-
-	const activate = (): string[] => {
-		const owned = live.map((tool) => mcpToolName(tool.server, tool.tool));
-		setActiveLspTurn(mode);
-		// A host that exposes no tool-set API (a bench stub, a fake in a spec) keeps
-		// its own list; the tools are still registered and the mode still recorded.
-		if (host.getActiveTools === undefined || host.setActiveTools === undefined) return [];
-		// Only the two namespaces this step owns are edited; every baseline,
-		// artifact and subagent name passes through untouched.
-		const kept = host.getActiveTools().filter((name) => !isMcpToolName(name) && !(LSP_TOOL_NAMES as readonly string[]).includes(name));
-		const next = [...new Set([...kept, ...owned, ...lspToolsForMode(mode)])];
-		host.setActiveTools(next);
-		return next;
-	};
-
+export function createToolSurface(host: ToolSurfaceHost): ToolSurface {
 	return {
-		live: () => live,
-		mode: () => mode,
-		apply(tools, lspMode) {
-			live = tools;
-			if (lspMode !== undefined) mode = lspMode;
-			for (const tool of tools) {
-				const name = mcpToolName(tool.server, tool.tool);
-				if (registered.has(name)) continue;
-				host.registerTool(mcpToolDefinition(tool, pool));
-				registered.add(name);
-			}
-			return activate();
+		apply(mode) {
+			setActiveLspTurn(mode);
+			if (host.getActiveTools === undefined || host.setActiveTools === undefined) return;
+			const current = host.getActiveTools();
+			const kept = current.filter((name) => !(LSP_TOOL_NAMES as readonly string[]).includes(name));
+			const next = [...kept, ...lspToolsForMode(mode)];
+			if (next.length !== current.length || next.some((name, index) => name !== current[index])) host.setActiveTools(next);
 		},
 	};
 }
 
-// ---------------------------------------------------------------------------
-// The mid-turn capability request (PRD-045 Phase 2)
-// ---------------------------------------------------------------------------
-
 export interface McpRequestDeps {
-	surface: ToolSurface;
 	pool: McpPool;
 	/** Rebuilt per call, so a `/mcp refresh` is visible to the next request. */
 	catalog: () => McpCatalog;
 	config: LeanPiConfig;
 	cwd: string;
 	client?: JevSelector;
+	ready?: () => Promise<void>;
 	maxTools?: number;
 }
 
-/**
- * The `mcp_request` tool: the model asks for a capability in words and JEV (or
- * the §49 lexical fallback) admits at most one tool, or refuses. An admission is
- * registered and activated in the same turn.
- */
+/** Discover one schema while keeping the startup tool definitions fixed. */
 export function mcpRequestDefinition(deps: McpRequestDeps): ToolDefinition {
+	let description: string | undefined;
 	return {
 		name: MCP_REQUEST_TOOL_NAME,
 		label: MCP_REQUEST_TOOL_NAME,
-		// The deferred catalog, as Claude Code lists deferred tools: every tool the
-		// request can admit, by exact name, so the first ask can name it. A getter,
-		// because Pi reads it per refresh and discovery fills the catalog after
-		// registration. With JEV off only the eligible servers are listed.
 		get description(): string {
+			if (description !== undefined) return description;
+			// Capture the catalog when Pi first reads the tool. JEV-off startup has
+			// discovered its direct set by then, and later refreshes cannot change it.
 			const catalog = deps.catalog();
 			const eligible = !deps.client || deps.client.getMode?.() === "disabled" ? new Set(fallbackServers(catalog)) : undefined;
 			const rows = catalog.tools
 				.filter((record) => eligible === undefined || eligible.has(record.server))
 				.map((record) => `- ${mcpToolId(record.server, record.tool)}: ${record.summary.split("\n")[0]!.slice(0, 100)}`);
 			const bundled = catalog.entries.filter((entry) => entry.bundled && entry.enabled).map((entry) => entry.name);
-			return [
-				"Load one more MCP tool: give its exact name (`server/tool`) from the list below, or describe what you need. Admits at most one tool per call.",
-				...(bundled.length > 0 ? [`Browser automation and debugging servers: ${bundled.join(", ")}. Ask for a server by name to list its tools, or use server/tool to load one.`] : []),
-				...(rows.length > 0 ? ["Available:", ...rows] : []),
+			description = [
+				"Get the input schema for one MCP tool. Give its exact name (server/tool), or describe what you need. Then invoke it with mcp_call.",
+				...(bundled.length > 0 ? [`Browser automation and debugging servers: ${bundled.join(", ")}. Ask for a server by name to list its tools.`] : []),
+				...(rows.length > 0 ? ["Available at startup:", ...rows] : []),
 			].join("\n");
+			return description;
 		},
 		parameters: Type.Object({ query: Type.String({ description: "What capability you need, in one sentence." }) }),
 		execute: async (_id: string, params: Record<string, unknown>): Promise<AgentToolResult<unknown>> => {
+			await deps.ready?.();
 			const query = typeof params.query === "string" ? params.query : "";
 			const admission = await requestCapability({
 				query,
 				catalog: deps.catalog(),
 				config: deps.config,
 				cwd: deps.cwd,
-				live: deps.surface.live(),
+				live: [],
 				loadBundledTools: async (server) => {
 					const cached = readSchemaCache(deps.cwd)[server];
 					if (cached?.length) return cached;
@@ -190,18 +131,43 @@ export function mcpRequestDefinition(deps: McpRequestDeps): ToolDefinition {
 				const message = admission.refusal?.message ?? "no capability was admitted";
 				return { content: [{ type: "text", text: `mcp_request refused: ${message}` }], details: { ok: false } };
 			}
-			deps.surface.apply(admission.tools, deps.surface.mode());
-			const evicted = admission.evicted === null ? "" : ` (evicted ${admission.evicted.server}/${admission.evicted.tool})`;
+			const { server, tool, description, inputSchema } = admission.admitted;
+			const schema = { server, tool, description, inputSchema };
 			return {
-				content: [{ type: "text", text: `${mcpToolName(admission.admitted.server, admission.admitted.tool)} is now callable${evicted}` }],
-				details: {
-					ok: true,
-					admitted: `${admission.admitted.server}/${admission.admitted.tool}`,
-					...(admission.evicted === null ? {} : { evicted: `${admission.evicted.server}/${admission.evicted.tool}` }),
-				},
+				content: [{ type: "text", text: JSON.stringify(schema) }],
+				details: { ok: true, server, tool },
 			};
 		},
 	} as unknown as ToolDefinition;
+}
+
+export function mcpCallDefinition(deps: Pick<McpRequestDeps, "pool" | "catalog" | "client" | "ready">): ToolDefinition {
+	const parameters = Type.Object({
+		server: Type.String({ minLength: 1 }),
+		tool: Type.String({ minLength: 1 }),
+		arguments: Type.Object({}, { additionalProperties: true }),
+	});
+	return {
+		name: MCP_CALL_TOOL_NAME,
+		label: MCP_CALL_TOOL_NAME,
+		description: "Invoke an MCP tool with its server name, tool name and arguments object. Use mcp_request to get the tool's input schema.",
+		parameters,
+		execute: async (_id, { server, tool, arguments: args }) => {
+			await deps.ready?.();
+			const catalog = deps.catalog();
+			const entry = catalog.entries.find((entry) => entry.name === server && entry.enabled);
+			const fallback = !deps.client || deps.client.getMode?.() === "disabled";
+			if (
+				catalog.maxTools === 0 ||
+				!entry ||
+				(fallback && !entry.bundled && !fallbackServers(catalog).includes(server)) ||
+				!catalog.tools.some((record) => record.server === server && record.tool === tool)
+			) {
+				throw new Error(`MCP tool ${server}/${tool} is unavailable. Use mcp_request to discover available tools.`);
+			}
+			return executeMcpTool(deps.pool, server, tool, args as Record<string, unknown>);
+		},
+	} as ToolDefinition<typeof parameters>;
 }
 
 // ---------------------------------------------------------------------------

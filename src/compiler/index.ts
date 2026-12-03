@@ -9,6 +9,7 @@
 import type { JevClient } from "../jev/client.js";
 import { resolvedDefaults } from "../permissions/trust.js";
 import type { JevQuestion, JevResult, JevUsage } from "../jev/types.js";
+import { DEFAULT_CONTEXT_CONFIG } from "../core/config.js";
 import type { LeanPiConfig } from "../core/types.js";
 import type { TaskPacket } from "../scout/index.js";
 import { targetedRunsWithoutScope, targetedSurfaceOf } from "../verify/select.js";
@@ -123,7 +124,7 @@ function fallbackConfig(): LeanPiConfig {
 		capabilities: { skillRoots: [], mcpConfigPaths: [] },
 		skills: { maxLoaded: 3, state: {} },
 		bench: { skills: { maxUnnecessaryLoadRate: 0.04 } },
-		context: { artifact_threshold_bytes: 32_768, compaction_threshold_bytes: 48_000, working_state_max_bytes: 3000 },
+		context: { ...DEFAULT_CONTEXT_CONFIG },
 		lsp: { mode: "auto", servers: {} },
 		mcp: { maxTools: 6, state: {} },
 		capability: { rankingFile: null, stalenessDays: 90, roles: {} },

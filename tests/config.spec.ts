@@ -269,6 +269,33 @@ describe("PRD-050 Phase 1 (G1) — block validators reject invalid values with t
 	}
 });
 
+describe("PRD-070 image budgets", () => {
+	const backends = { local: nativeBackend("http://127.0.0.1:1/v1") };
+	const models = { quick: { backend: "local", model: "m" } };
+	const load = (context?: Record<string, unknown>) => {
+		const cwd = tempDir("leanpi-image-config-");
+		writeConfig(cwd, { backends, models, context });
+		return loadConfig(cwd).context;
+	};
+
+	it("provides defaults and honors image budget overrides", () => {
+		expect(load()).toMatchObject({ image_max_live: 8, image_total_max_bytes: 4 * 1024 * 1024, image_keep_recent: 2 });
+		const overrides = { image_max_bytes: 2000, image_max_width: 48, image_max_height: 64, image_max_live: 6, image_total_max_bytes: 5000, image_keep_recent: 1 };
+		expect(load(overrides)).toMatchObject(overrides);
+	});
+
+	it.each([
+		["image_max_bytes", 0],
+		["image_max_width", 1.5],
+		["image_max_height", "128"],
+		["image_max_live", -1],
+		["image_total_max_bytes", Number.MAX_SAFE_INTEGER + 1],
+		["image_keep_recent", 9],
+	])("rejects invalid %s (%s)", (key, value) => {
+		expect(() => load({ [key]: value })).toThrow(`context.${key}`);
+	});
+});
+
 describe("configuration discovery", () => {	it("finds the project's config from a subdirectory, and the machine's when there is no project one", () => {
 		const root = tempDir("leanpi-discovery-");
 		const project = join(root, "repo");

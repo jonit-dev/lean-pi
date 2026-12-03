@@ -4,6 +4,8 @@
  * command outside this repository got "no model roles configured", and a
  * session with no JEV key ran heuristics while reporting itself as LeanPi.
  */
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { boundedCommand } from "../src/core/tools.js";
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1280,4 +1282,21 @@ describe("a credential the config names and the shell does not have", () => {
 		// Never the literal name: that is what produced the 401.
 		expect(registered[0]?.apiKey).toBeUndefined();
 	});
+});
+
+describe("execute timeout bound", () => {
+	it.each([[2_400_000, 2400], [Number.MAX_VALUE, 2_147_483], [undefined, 900]])(
+		"bounds execute timeout %s to %s seconds",
+		async (timeout, expected) => {
+			const received: unknown[] = [];
+			const tool = boundedCommand({
+				execute: async (_id, params) => {
+					received.push(params);
+					return { content: [], details: undefined };
+				},
+			} as ToolDefinition);
+			await tool.execute("call", { command: "true", timeout }, undefined, undefined, {} as never);
+			expect(received).toEqual([{ command: "true", timeout: expected }]);
+		},
+	);
 });

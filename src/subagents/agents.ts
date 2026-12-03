@@ -23,8 +23,8 @@ interface DiscoveredAgent {
 }
 
 interface AgentDiscovery {
-	discoverAgents(cwd: string, scope: string): { agents: DiscoveredAgent[] };
-	resolveAgentName(name: string, agents: DiscoveredAgent[]): { agent?: DiscoveredAgent };
+	discoverAgents(cwd: string, scope: string, provider?: string, options?: { projectTrusted?: boolean }): { agents: DiscoveredAgent[] };
+	resolveAgentName(name: string, agents: DiscoveredAgent[]): { agent?: DiscoveredAgent; error?: string };
 }
 
 /**
@@ -64,13 +64,38 @@ const runnerByAgent = new Map<string, AgentRunner>();
 /** Upstream's own rule: a runner that is not one of the external ones is native Pi. */
 const EXTERNAL_RUNNERS = new Set(["external-cli", "external-job"]);
 
+const AGENT_ALIASES = new Map([
+	["general", ["worker", "delegate"]],
+	["general-purpose", ["worker", "delegate"]],
+	["review", ["reviewer", "evidence-auditor"]],
+	["explore", ["scout", "researcher"]],
+	["plan", ["oracle", "scout"]],
+]);
+
+export async function resolveAgentAlias(cwd: string, name: string, scope: string, provider?: string, projectTrusted?: boolean): Promise<{ name?: string; reason?: string }> {
+	const selector = name.trim();
+	const aliases = AGENT_ALIASES.get(selector);
+	if (!aliases) return {};
+	const api = await loader();
+	if (!api) return {};
+	const { agents } = api.discoverAgents(cwd, scope, provider, { projectTrusted });
+	const explicit = api.resolveAgentName(selector, agents);
+	if (explicit.agent || explicit.error) return {};
+	for (const alias of aliases) {
+		const matched = api.resolveAgentName(alias, agents).agent;
+		if (matched) return { name: matched.name };
+	}
+	const options = [...new Set(agents.map((agent) => agent.name))].sort();
+	return { reason: `Unknown subagent "${name}". Available agents: ${options.join(", ") || "none"}.` };
+}
+
 /**
  * A native built-in carries no `runner` field at all, and a call that names no agent
  * resolves no profile either, so both answer `native` — the same answer upstream
  * reaches by refusing a model override on its external runners only.
  */
-export async function agentRunner(cwd: string, name: string): Promise<AgentRunner> {
-	const key = `${cwd}\u0000${name}`;
+export async function agentRunner(cwd: string, name: string, scope = "both", provider?: string, projectTrusted?: boolean): Promise<AgentRunner> {
+	const key = JSON.stringify([cwd, name, scope, provider, projectTrusted]);
 	const cached = runnerByAgent.get(key);
 	if (cached !== undefined) return cached;
 	let runner: AgentRunner;
@@ -78,7 +103,7 @@ export async function agentRunner(cwd: string, name: string): Promise<AgentRunne
 		const api = await loader();
 		if (api === undefined) runner = "unknown";
 		else {
-			const type = api.resolveAgentName(name, api.discoverAgents(cwd, "both").agents).agent?.runner?.type;
+			const type = api.resolveAgentName(name, api.discoverAgents(cwd, scope, provider, { projectTrusted }).agents).agent?.runner?.type;
 			runner = type !== undefined && EXTERNAL_RUNNERS.has(type) ? "external" : "native";
 		}
 	} catch (error) {

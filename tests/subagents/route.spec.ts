@@ -57,6 +57,38 @@ describe("subagent model routing (PRD-049)", () => {
 		expect(notify).toHaveBeenCalledTimes(2);
 	});
 
+	it.each([
+		["general", "worker"],
+		["general-purpose", "worker"],
+		["review", "reviewer"],
+		["explore", "scout"],
+		["plan", "oracle"],
+	])("routes the guessed agent %s to installed %s", async (guess, expected) => {
+		const { fire } = setup();
+		expect((await fire({ agent: guess, task: "review the README" })).agent).toBe(expected);
+	});
+
+	it.each(["anthropic", "claude-cli", "opencode-go", "codex"])("repairs an unavailable %s prefix using the configured model", async (guess) => {
+		const { fire } = setup((provider, id) => provider === "local" && id === "m-strong");
+		expect((await fire({ agent: "worker", task: "review the README", model: `${guess}/m-strong:high` })).model).toBe("local/m-strong:high");
+	});
+
+	it("leaves an async child's explicit provider resolution to the child registry", async () => {
+		const { fire } = setup((provider) => provider === "local");
+		const input = await fire({ agent: "worker", task: "review the README", model: "anthropic/m-strong:high", async: true });
+		expect(input.model).toBe("anthropic/m-strong:high");
+	});
+
+	it("preserves an agent already configured under a guessed name", async () => {
+		const agents = ["plan", "oracle"].map((name) => ({ name }));
+		setAgentDiscovery(async () => ({
+			discoverAgents: () => ({ agents }),
+			resolveAgentName: (name) => ({ agent: agents.find((agent) => agent.name === name) }),
+		}));
+		const { fire } = setup();
+		expect((await fire({ agent: "plan", task: "review the README" })).agent).toBe("plan");
+	});
+
 	it("leaves explicit, async, manually pinned and workflow calls alone (AC-2)", async () => {
 		const { fire, notify } = setup();
 		expect((await fire({ agent: "worker", task: "rename x", model: "other/m:high" })).model).toBe("other/m:high");

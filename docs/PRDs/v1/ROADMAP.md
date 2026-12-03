@@ -555,6 +555,8 @@ The router MAY deviate from this matrix based on:
 
 **FR-153 — SHOULD:** Route each `subagent` child through the same matrix: classify the handed-off task, resolve its executor class to a native model, and pass `provider/id:effort` as the call's `model` unless the call names one, runs async, or a manual `/model` pin is active. The operator sees the pick at dispatch. (PRD-049)
 
+**FR-155 — SHOULD:** Match common subagent aliases within the current scope and repair invalid model provider prefixes for synchronous children when a configured match is unambiguous. Accept 1-based todo insertion IDs and repeat completion without changing state. Prefer built-in read and search for file inspection when available. (PRD-071)
+
 ---
 
 # 15. Capability Disclosure
@@ -1778,6 +1780,8 @@ High-consequence actions require higher confidence thresholds.
 
 **FR-048 — SHOULD:** Support adaptive reasoning effort.
 
+**FR-049 — MUST:** Default Pi's abortable retry to five attempts with a 2-second base delay. Honor explicit Pi `retry` settings. After transient throttling exhausts retries, try an eligible native backend or surface the throttling error. Apply a five-minute session cooldown and allow external-harness fallback for hard quota failures. (PRD-068)
+
 ---
 
 ## Subscriptions
@@ -1858,6 +1862,8 @@ High-consequence actions require higher confidence thresholds.
 
 **FR-087 — SHOULD:** Lazily connect MCP servers on first relevant use.
 
+**FR-088 — MUST:** Register MCP definitions once at session startup. Return full deferred tool schemas inline through `mcp_request` and invoke tools through permission-scoped `mcp_call`. (PRD-069)
+
 ---
 
 ## LSP
@@ -1891,6 +1897,8 @@ High-consequence actions require higher confidence thresholds.
 **FR-106 — SHOULD:** Maintain a structured working-state record.
 
 **FR-107 — SHOULD:** Avoid generative summarization when deterministic reduction suffices.
+
+**FR-108 — MUST:** Archive oversized tool images before resizing them for inline context. Keep live history stable until the image count or encoded byte watermark is exceeded, then prune older images together and retain the newest images.
 
 ---
 

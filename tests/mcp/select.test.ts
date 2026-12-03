@@ -17,7 +17,7 @@ import {
 	registerLane,
 } from "../../src/index.js";
 import { mcpCapabilityProvider, registerMcpDisclosure, selectMcpTools, type SelectedMcpTool } from "../../src/mcp/index.js";
-import { bootSession, nativeBackend, tempDir, writeConfig } from "../helpers/fixtures.js";
+import { bootSession, nativeBackend, tempDir, toolNamesOf, writeConfig } from "../helpers/fixtures.js";
 import { startStubBackend, type StubBackend } from "../helpers/stub-backend.js";
 import { packet } from "../compiler/helpers.js";
 import { buildCatalog } from "../../src/mcp/index.js";
@@ -104,7 +104,7 @@ describe("PRD-006 AC-3 — only the JEV-selected schemas reach the executor", ()
 });
 
 describe("PRD-006 AC-8 — JEV off falls back to pinned/project-default only", () => {
-	it("exposes a different, pinned-only set with fallback_used recorded, and the session completes", async () => {
+	it("keeps a bounded pinned-only startup surface and records request-specific fallback selection", async () => {
 		const { home, cwd, env, fixture: built } = fixture();
 		const backend = await startStubBackend([{ text: "done" }]);
 		backends.push(backend);
@@ -125,6 +125,7 @@ describe("PRD-006 AC-8 — JEV off falls back to pinned/project-default only", (
 		// and MCP provider produce the exposed set Pi receives.
 		const session = await bootSession({ cwd, agentDir: tempDir("leanpi-mcp-agent-"), env });
 		registerCapabilityProvider(mcpCapabilityProvider({ cwd, config: session.activation.config, home, client: session.jev }));
+		const startupDirect = session.session.getActiveToolNames().filter((name) => name.startsWith("mcp__")).sort();
 		const exposed: string[] = [];
 		registerLane({
 			name: "mcp-lane",
@@ -133,8 +134,6 @@ describe("PRD-006 AC-8 — JEV off falls back to pinned/project-default only", (
 				context.contract = contract;
 				const tools = contract.capabilities.mcps as SelectedMcpTool[];
 				exposed.push(...ids(tools));
-				// A lane that built the prompt itself owns the prefix (§22 layering).
-				context.prefix = assemble({ config: context.config, contract, mcps: contract.capabilities.mcps }).text;
 			},
 		});
 		await session.runTurn("read the s1 fixture and query s2");
@@ -146,8 +145,11 @@ describe("PRD-006 AC-8 — JEV off falls back to pinned/project-default only", (
 		expect(exposed.length).toBeLessThanOrEqual(MAX_TOOLS);
 		expect([...new Set(exposed.map((id) => id.split("/")[0]))].sort()).toEqual(["s5"]);
 		expect(exposed).not.toEqual(ids(withJev.capabilities.mcps as SelectedMcpTool[]));
-		const exposedSentinels = exposed.map((id) => `sentinel_${id.replace("/", "_")}`);
-		expect(built.sentinels.filter((sentinel) => !exposedSentinels.includes(sentinel) && sent.includes(sentinel))).toEqual([]);
+		expect(startupDirect).toHaveLength(MAX_TOOLS);
+		expect(startupDirect.every((name) => name.startsWith("mcp__s5__"))).toBe(true);
+		expect(toolNamesOf(backend.requests[0]!.body).filter((name) => name.startsWith("mcp__"))).toEqual(startupDirect);
+		const startupSentinels = startupDirect.map((name) => name.replace(/^mcp__/, "sentinel_").replace("__", "_"));
+		expect(built.sentinels.filter((sentinel) => sent.includes(sentinel)).sort()).toEqual(startupSentinels.sort());
 		expect(sent).toContain("sentinel_s5_alpha");
 		expect(sent).not.toContain("sentinel_s1_");
 		expect(sent).not.toContain("sentinel_s6_");

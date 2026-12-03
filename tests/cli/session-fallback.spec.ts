@@ -20,9 +20,10 @@ import { activate, readRuns } from "../../src/index.js";
 import { clearLanes, registerLane } from "../../src/commands/session.js";
 import { loadConfig } from "../../src/core/config.js";
 import { fixtureContract } from "../routing/fixture.js";
-import { bootSession, headlessUIContext, nativeBackend, tempDir, writeConfig } from "../helpers/fixtures.js";
+import { bootHarnessSession, bootSession, headlessUIContext, nativeBackend, tempDir, writeConfig } from "../helpers/fixtures.js";
 import { startStubBackend } from "../helpers/stub-backend.js";
 import { clearRoutePins, setRoutePins } from "../../src/compiler/pins.js";
+import { installStubCli, setStubScript } from "../backends/helpers.js";
 
 interface Installed {
 	provider: string;
@@ -122,7 +123,7 @@ describe("session-model fallback after a provider limit", () => {
 		// The turn runs, and Pi's loop reports the 429 the provider sent.
 		await handlers.get("agent_end")?.({ messages: [{ role: "assistant", stopReason: "error", errorMessage: '429: {"type":"GoUsageLimitError"}' }] }, ctx);
 		// Pi emits this once its own auto-retry is done; the limit is judged here.
-		await handlers.get("agent_before_settle")?.({ entries: [] }, ctx);
+		await handlers.get("agent_before_settle")?.({ entries: [], context: { contextEntries: [] } }, ctx);
 
 		await handlers.get("agent_settled")?.({ aborted: false }, ctx);
 		await handlers.get("before_agent_start")?.({ messageType: "user", prompt: "second", systemPrompt: "sys" }, ctx);
@@ -306,6 +307,87 @@ describe("PRD-055 AC-6 — same-turn quota fallback", () => {
 			expect(readRuns(cwd).map((run) => run.result.loop)).toEqual(["error"]);
 		} finally {
 			await fixture.close();
+		}
+	});
+});
+
+describe("PRD-068 AC-4/5 — exhausted retries versus quota", () => {
+	it.each(["transient", "native fallback", "quota", "cancelled retry", "pinned model", "second throttling", "unauthenticated fallback"])("settles a %s", async (scenario) => {
+		const quota = scenario === "quota";
+		const cancelled = scenario === "cancelled retry";
+		const recovered = scenario === "native fallback";
+		const throttledTwice = scenario === "second throttling";
+		const unauthenticated = scenario === "unauthenticated fallback";
+		const refusal = { status: 429, body: JSON.stringify({ error: {
+			type: quota ? "GoUsageLimitError" : "rate_limit_error",
+			message: quota ? "usage limit exceeded" : "rate limit exceeded",
+		} }) };
+		const nativeFallback = recovered || cancelled || throttledTwice || unauthenticated
+			? await startStubBackend(throttledTwice ? [refusal] : [{ text: "completed on native fallback" }])
+			: undefined;
+		const primary = await startStubBackend(quota ? [refusal] : [refusal, refusal, { text: "next turn on native" }]);
+		const cli = installStubCli();
+		const restore = setStubScript(cli.recordPath, { summary: "completed on CLI" });
+		const cwd = tempDir("leanpi-transient-");
+		writeConfig(cwd, {
+			backends: {
+				first: nativeBackend(primary.baseUrl),
+				claude: { type: "external_harness", vendor: "claude", command: cli.bin.claude },
+				...(nativeFallback && { second: nativeBackend(nativeFallback.baseUrl, unauthenticated ? { apiKey: undefined } : {}) }),
+			},
+			models: {
+				balanced: { backend: "first", model: "leanpi-first" },
+				strong: { backend: "claude", model: "leanpi-test-opus" },
+				...(nativeFallback && { quick: { backend: "second", model: "leanpi-second" } }),
+			},
+			lsp: { mode: "off" }, jev: { mode: "disabled" }, recap: { enabled: false }, remember_manual_model: false,
+		});
+		const settingsManager = cancelled ? undefined : SettingsManager.inMemory({ retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } });
+		const app = await bootHarnessSession({ cwd, settingsManager });
+		const notices: string[] = [];
+		const extensionErrors: string[] = [];
+		await app.session.bindExtensions({
+			uiContext: { ...headlessUIContext(), notify: (message) => notices.push(message) },
+			onError: ({ event, error }) => extensionErrors.push(`${event}: ${error}`),
+		});
+		registerLane({ name: "test.throttling-contract", run(_turn, context) {
+			context.contract = fixtureContract({ complexity: "MEDIUM", executor_class: "balanced" });
+		} });
+		if (scenario === "pinned model") setRoutePins({ model: { backend: "first", model: "leanpi-first", type: "native" } });
+		try {
+			expect(app.session.modelRuntime.getModel("claude-cli", "leanpi-test-opus")).toBeDefined();
+			let retryStart: { maxAttempts: number; delayMs: number } | undefined;
+			const unsubscribe = app.session.subscribe((event) => {
+				if (cancelled && event.type === "auto_retry_start") {
+					retryStart = event;
+					// The interactive Escape handler calls this same Pi method.
+					queueMicrotask(() => app.session.abortRetry());
+				}
+			});
+			await app.session.prompt("original request");
+			unsubscribe();
+			expect(extensionErrors).toEqual([]);
+			expect(primary.requests).toHaveLength(quota || cancelled ? 1 : 2);
+			expect(cli.records().map((record) => record.vendor)).toEqual(quota ? ["claude"] : []);
+			if (cancelled) {
+				expect(retryStart).toMatchObject({ maxAttempts: 5, delayMs: 2000 });
+				expect(nativeFallback?.requests).toHaveLength(0);
+				expect(notices).not.toContain("session model is still rate-limited after retries");
+				return;
+			}
+			expect(app.session.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: recovered || quota ? "stop" : "error" });
+			expect(notices.filter((message) => message === "session model is still rate-limited after retries")).toHaveLength(recovered || quota ? 0 : 1);
+			if (nativeFallback) expect(nativeFallback.requests).toHaveLength(throttledTwice ? 2 : recovered ? 1 : 0);
+
+			await app.session.prompt("next request");
+			expect(primary.requests).toHaveLength(quota ? 1 : 3);
+			expect(cli.records().map((record) => record.vendor)).toEqual(quota ? ["claude", "claude"] : []);
+		} finally {
+			app.session.dispose();
+			clearLanes();
+			clearRoutePins();
+			restore();
+			await Promise.all([primary.close(), nativeFallback?.close()]);
 		}
 	});
 });

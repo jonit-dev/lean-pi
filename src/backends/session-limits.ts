@@ -3,7 +3,7 @@
  *
  * Pi's own loop owns the session model on a native config: LeanPi's executor
  * lane never runs there, so the worker registry's cooldown (PRD-008) never sees
- * the 402/429 that ends the turn. This is the missing memory — the failure a
+ * the hard quota refusal that ends the turn. This is the missing memory — the failure a
  * turn reported, carried to the next turn so role resolution can walk
  * `ROLE_FALLBACK_CHAINS` past the backend that just refused.
  *
@@ -13,7 +13,7 @@
  * provider limited.
  */
 
-export type AssistantFailureKind = "limit" | "auth";
+export type AssistantFailureKind = "transient_rate_limit" | "quota" | "auth";
 
 export interface AssistantFailure {
 	kind: AssistantFailureKind;
@@ -21,8 +21,9 @@ export interface AssistantFailure {
 	reason: string;
 }
 
-/** A quota/credit refusal. `429` and `402` are the two providers in the logs use. */
-const LIMIT = /\b(?:402|429)\b|insufficient (?:account )?funds|usage limit|rate[ -]?limit/i;
+/** A quota/credit refusal can arrive as 429, so check it before generic throttling. */
+const QUOTA = /(?:Go|Free)UsageLimitError|\b402\b|insufficient (?:account )?(?:funds|balance)|insufficient_quota|usage limit|quota[ _-](?:exceeded|exhausted)/i;
+const TRANSIENT_RATE_LIMIT = /\b429\b|rate[ _-]?limit/i;
 /** An auth/entitlement refusal: the backend is reachable but will not serve this key. */
 const AUTH = /\b(?:401|403)\b|invalid api key|free tier/i;
 /** Abort wording alone identifies neither cancellation nor a provider limit. */
@@ -54,7 +55,8 @@ export function classifyAssistantFailure(message: { stopReason?: unknown; errorM
 	const text = typeof message.errorMessage === "string" ? message.errorMessage : "";
 	if (message.stopReason === "aborted" || ABORT.test(text)) return null;
 	if (message.stopReason !== "error") return null;
-	if (LIMIT.test(text)) return { kind: "limit", reason: text.trim() };
+	if (QUOTA.test(text)) return { kind: "quota", reason: text.trim() };
+	if (TRANSIENT_RATE_LIMIT.test(text)) return { kind: "transient_rate_limit", reason: text.trim() };
 	if (AUTH.test(text)) return { kind: "auth", reason: text.trim() };
 	return null;
 }

@@ -12,18 +12,20 @@
  * not a Pi child), and every call's card title is recorded here, because this hook
  * is where the routed model — the one the card names — is decided.
  */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { resolve } from "node:path";
+import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { classifyExecution, type ComplexityInput } from "../compiler/classify.js";
 import { EFFORT_BY_COMPLEXITY } from "../compiler/index.js";
 import { routePins } from "../compiler/pins.js";
 import { matrixDefault } from "../compiler/route.js";
 import { piProviderFor } from "../backends/cli-provider.js";
+import { learnedModels } from "../backends/learned-models.js";
 import { thinkingLevelFor } from "../commands/session.js";
 import { ownsExecutionLoop } from "../commands/turn-lanes.js";
 import { resolveRole } from "../core/roles.js";
-import type { LeanPiConfig } from "../core/types.js";
+import { isThinkingLevel, MODEL_ROLES, type LeanPiConfig } from "../core/types.js";
 import { scoutTask } from "../scout/index.js";
-import { agentRunner } from "./agents.js";
+import { agentRunner, resolveAgentAlias } from "./agents.js";
 import { recordSubagentCard } from "./card.js";
 
 export interface SubagentRoutingDeps {
@@ -32,24 +34,58 @@ export interface SubagentRoutingDeps {
 	client: ComplexityInput["client"];
 }
 
+const GUESSED_PROVIDERS = new Set(["anthropic", "claude-cli", "opencode-go", "codex"]);
+
+function normalizeExplicitModel(input: string, config: LeanPiConfig, registry: Pick<ModelRegistry, "find">): { model?: string; reason?: string } {
+	const slash = input.indexOf("/");
+	const provider = input.slice(0, slash);
+	if (slash < 0 || !GUESSED_PROVIDERS.has(provider)) return {};
+	const requested = input.slice(slash + 1);
+	const colon = requested.lastIndexOf(":");
+	const suffix = colon >= 0 && isThinkingLevel(requested.slice(colon + 1)) ? requested.slice(colon) : "";
+	const id = suffix ? requested.slice(0, colon) : requested;
+	if (registry.find(provider, id)) return {};
+	const configured = new Map<string, string>();
+	const learned = learnedModels();
+	for (const role of MODEL_ROLES) {
+		const ref = config.models[role];
+		if (!ref) continue;
+		const backend = config.backends[ref.backend];
+		if (!backend || backend.enabled === false) continue;
+		const actualProvider = piProviderFor({ ...ref, type: backend.type });
+		if (registry.find(actualProvider, ref.model)) configured.set(`${actualProvider}/${ref.model}`, backend.type === "external_harness" ? learned[ref.model]?.id ?? ref.model : ref.model);
+	}
+	const matches = [...configured].filter(([qualified, knownId]) => knownId === id || qualified.slice(qualified.indexOf("/") + 1) === id);
+	if (matches.length === 1) return { model: matches[0]![0] + suffix };
+	return { reason: `Unknown or ambiguous subagent model "${input}". Configured models: ${[...configured.keys()].join(", ") || "none available"}.` };
+}
+
 export function registerSubagentRouting(pi: Pick<ExtensionAPI, "on">, deps: SubagentRoutingDeps): void {
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName !== "subagent") return;
 		const input = event.input as Record<string, unknown>;
 		try {
-			// Declined without a JEV call: an explicit model is the parent's or the
-			// operator's choice; an async child cannot see LeanPi's in-process
-			// providers (PRD-041); a `/model` pin means the operator picked by hand
-			// (PRD-048); an external harness has no Pi registry to route into. A
-			// workflow call carries no single task, so its steps keep upstream's chain.
-			if (typeof input.task !== "string" || input.model !== undefined || input.async === true) return;
-			if (routePins().model !== undefined || ownsExecutionLoop(deps.config)) return;
+			if (typeof input.task !== "string") return;
+			const scope = input.agentScope === "user" || input.agentScope === "project" ? input.agentScope : "both";
+			const projectTrusted = ctx.isProjectTrusted?.();
+			const cwd = resolve(ctx.cwd ?? deps.cwd, typeof input.cwd === "string" ? input.cwd : ".");
+			if (scope === "project" && projectTrusted === false) return; // Upstream reports the trust requirement.
+			if (typeof input.agent === "string") {
+				const alias = await resolveAgentAlias(cwd, input.agent, scope, ctx.model?.provider, projectTrusted);
+				if (alias.reason) return { block: true, reason: alias.reason };
+				if (alias.name) input.agent = alias.name;
+			}
+			if (input.async === true) return; // The child process owns its model registry.
 			const agent = typeof input.agent === "string" ? input.agent : "child";
-			// An external runner is a command, not a Pi child, and pi-subagents refuses
-			// the whole call when one carries a model override. A profile that could not
-			// be read is not a proven native child either, so both decline and keep the
-			// old path.
-			if ((await agentRunner(deps.cwd, agent)) !== "native") return;
+			// An external runner has no child registry. It handles its own model settings.
+			if ((await agentRunner(cwd, agent, scope, ctx.model?.provider, projectTrusted)) !== "native") return;
+			if (typeof input.model === "string") {
+				const normalized = normalizeExplicitModel(input.model, deps.config, ctx.modelRegistry);
+				if (normalized.reason) return { block: true, reason: normalized.reason };
+				if (normalized.model) input.model = normalized.model;
+				return;
+			}
+			if (input.model !== undefined || routePins().model !== undefined || ownsExecutionLoop(deps.config)) return;
 			const { complexity } = await classifyExecution({ client: deps.client, request: input.task, packet: scoutTask(deps.cwd, input.task), config: deps.config });
 			const role = matrixDefault(false, complexity, "R0").executor_class;
 			const ref = resolveRole(deps.config, role);

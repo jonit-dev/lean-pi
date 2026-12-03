@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error -- plain ESM maintainer script, no declaration file
-import { computeReport, percentile, renderHtml, sessionCalls, sessionTurns, startupLaunches } from "../scripts/ux-kpi.mjs";
+import { computeReport, loadSources, percentile, renderHtml, sessionCalls, sessionTurns, startupLaunches } from "../scripts/ux-kpi.mjs";
 
 const now = Date.parse("2026-10-20T00:00:00Z");
 const at = (daysAgo: number, ms = 0) => new Date(now - daysAgo * 86_400_000 + ms).toISOString();
@@ -134,6 +134,51 @@ describe("ux-kpi", () => {
 		expect(kpi("redundant_cd")!.value).toBeCloseTo(25);
 		// The declared target is what makes the row a pass or a fail.
 		expect(kpi("redundant_cd")).toMatchObject({ target: 20, pass: false });
+	});
+
+	it("reads session directories alongside the pi-subagents marker file", () => {
+		const home = mkdtempSync(join(tmpdir(), "leanpi-ux-kpi-"));
+		try {
+			const sessions = join(home, ".pi", "agent", "sessions");
+			const project = join(sessions, "--repo--");
+			mkdirSync(project, { recursive: true });
+			writeFileSync(join(sessions, ".pi-subagents-fork-cleanup"), "");
+			const path = join(project, "session.jsonl");
+			const row = {
+				type: "message",
+				timestamp: at(1),
+				message: { role: "assistant", content: [{ type: "toolCall", name: "bash", arguments: { command: "pnpm test", timeout: 4200 } }] },
+			};
+			writeFileSync(path, JSON.stringify(row));
+			utimesSync(path, new Date(now), new Date(now));
+
+			const report = computeReport({ ...loadSources(home, now, 7), now, days: 7 });
+			expect(report.kpis.find((k: { id: string }) => k.id === "long_fg_bash")).toMatchObject({ value: 1, prev: 0, target: 0, pass: false });
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
+	it("counts individual foreground bash calls requesting more than 300 seconds", () => {
+		const bash = (args: Record<string, unknown>) => ({ type: "toolCall", name: "bash", arguments: { command: "pnpm test", ...args } });
+		const calls = sessionCalls([{
+			type: "message",
+			timestamp: at(1),
+			message: { role: "assistant", content: [
+				bash({ timeout: 301 }),
+				bash({ timeout: 4200, run_in_background: false }),
+				bash({ timeout: 300 }),
+				bash({ timeout: 120_000 }),
+				bash({ timeout: 300_499 }),
+				bash({ timeout: 4200, run_in_background: true }),
+				bash({}),
+				bash({ timeout: "4200" }),
+				{ ...bash({ timeout: 4200 }), name: "bash_bg" },
+				{ ...bash({ timeout: 4200 }), name: "execute" },
+			] },
+		}], "/repo");
+		const report = computeReport({ launches: [], turns: [], calls, crashTimes: [], now, days: 7 });
+		expect(report.kpis.find((k: { id: string }) => k.id === "long_fg_bash")).toMatchObject({ value: 2 });
 	});
 
 	it("benches a warm-up plus one measurement and records both t0s for exclusion", () => {

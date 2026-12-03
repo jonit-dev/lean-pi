@@ -13,19 +13,20 @@
  * package's log reader, and a fake `execute` would prove nothing about it.
  */
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { backgroundTasksAdapter, compactUiAdapter, type BackgroundPi } from "../../src/cli/background.js";
-import { EDIT_PREFERENCE } from "../../src/core/tools.js";
+import { baselineToolDefinitions, EDIT_PREFERENCE } from "../../src/core/tools.js";
 
 type BundledTool = {
 	name: string;
+	promptGuidelines?: string[];
 	execute?: (id: string, params: Record<string, unknown>, signal: undefined, onUpdate: undefined, ctx: unknown) => Promise<{ content?: Array<{ type?: string; text?: string }> }>;
 };
 
 const SESSION = { cwd: process.cwd(), hasUI: false, ui: {} };
 
 /** The real package's `bash`, through the adapter that attaches it. */
-async function bundledBash(): Promise<BundledTool> {
+async function bundledBash(argv: readonly string[] = process.argv): Promise<BundledTool> {
 	const bundled = (await import("pi-patty-bg-tasks/index.ts")).default as unknown as (pi: BackgroundPi) => void;
 	const tools: BundledTool[] = [];
 	const starts: Array<(event: unknown, ctx: unknown) => Promise<void>> = [];
@@ -34,12 +35,45 @@ async function bundledBash(): Promise<BundledTool> {
 		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<void>) => event === "session_start" && starts.push(handler),
 	};
 	const pi = new Proxy(raw, { get: (target, key: string) => target[key] ?? (() => undefined) });
-	backgroundTasksAdapter(bundled)(pi as unknown as BackgroundPi);
+	backgroundTasksAdapter(bundled, argv)(pi as unknown as BackgroundPi);
 	for (const start of starts) await start({}, { sessionManager: { getEntries: () => [] } });
 	const bash = tools.find((tool) => tool.name === "bash");
 	if (bash?.execute === undefined) throw new Error("the adapter registered no bash tool with an execute");
 	return bash;
 }
+
+describe("foreground bash timeouts", () => {
+	it.each([
+		[4200, false, 300, true],
+		[2_400_000, false, 300, true],
+		[60_000, false, 60, false],
+		[4200, true, 4200, false],
+		[2_400_000, true, 2_400_000, false],
+		[0, false, 0, false],
+		[undefined, false, undefined, false],
+	])("forwards %s with run_in_background=%s as %s", async (timeout, background, expected, hinted) => {
+		const upstream = vi.fn(async (_id, _params) => ({ content: [{ type: "text", text: "Process backgrounded as b1 (auto-backgrounded after 300s; still running)" }] }));
+		const tools: BundledTool[] = [];
+		const starts: Array<() => Promise<void>> = [];
+		backgroundTasksAdapter((pi) => pi.registerTool({ name: "bash", execute: upstream }))({
+			registerTool: (tool) => void tools.push(tool as BundledTool),
+			on: (_event, start) => void starts.push(start),
+		});
+		await starts[0]!();
+		const params = { command: "true", run_in_background: background, ...(timeout === undefined ? {} : { timeout }) };
+		const result = await tools[0]!.execute!("call", params, undefined, undefined, SESSION);
+		expect(upstream.mock.calls[0]?.[1]).toStrictEqual(expected === undefined ? params : { ...params, timeout: expected });
+		expect(result.content?.[0]?.text?.includes("run_in_background: true")).toBe(hinted);
+	});
+	it("guides long waits in both the tool prompt and a real blocked-sleep error", async () => {
+		const bash = await bundledBash();
+		expect(bash.promptGuidelines?.join(" ")).toContain("300 seconds");
+		expect(bash.promptGuidelines?.join(" ")).not.toContain("poll with an `until` loop");
+		await expect(bash.execute!("blocked", { command: "sleep 5" }, undefined, undefined, SESSION))
+			.rejects.toThrow(/Blocked: sleep 5.*run_in_background: true/);
+	});
+
+});
 
 describe("a command with no output (AC-4)", () => {
 	it("fails with a message, and succeeds with none of the sentinel", async () => {
@@ -173,4 +207,19 @@ describe("the compact UI's read, edit and write in the system prompt", () => {
 		for (const name of ["read", "edit", "write"]) expect(tools).not.toMatch(new RegExp(`^- ${name}: `, "m"));
 		expect(text).not.toContain(EDIT_PREFERENCE);
 	}, 30_000);
+});
+
+it("steers routine file reads and searches toward dedicated tools in both UIs", async () => {
+	const baseline = baselineToolDefinitions(process.cwd());
+	expect(baseline.find(({ name }) => name === "read")?.promptGuidelines?.join(" ")).toContain("read");
+	expect(baseline.find(({ name }) => name === "search")?.promptGuidelines?.join(" ")).toContain("search");
+	const bash = await bundledBash();
+	expect(bash.promptGuidelines?.join(" ")).toContain("Use search to find text");
+	expect(bash.promptGuidelines?.join(" ")).toContain("Use read to inspect files");
+});
+
+it("keeps unavailable read and search tools out of bash guidance in no-builtin-tools turns", async () => {
+	const bash = await bundledBash(["--print", "-nbt"]);
+	expect(bash.promptGuidelines?.join(" ")).not.toContain("Use search to find text");
+	expect(bash.promptGuidelines?.join(" ")).not.toContain("Use read to inspect files");
 });

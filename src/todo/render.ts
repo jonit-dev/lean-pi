@@ -148,7 +148,7 @@ export const TODO_UPDATE_TOOL: TodoUpdateTool = {
 	parameters: {
 		type: "object",
 		properties: {
-			id: { type: "string", description: "the item's id, as shown at the start of its row in the todo block" },
+			id: { type: "string", description: "the item's displayed ID or its 1-based insertion number as a string" },
 			status: { type: "string", enum: TODO_UPDATE_STATUSES, description: "the item's new status" },
 			reason: { type: "string", description: "why it is blocked; only used with `blocked`" },
 		},

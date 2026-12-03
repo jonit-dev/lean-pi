@@ -41,14 +41,20 @@ export const BASELINE_TOOL_NAMES = Object.keys(BASELINE_TOOL_MAP) as BaselineToo
  */
 export const COMMAND_TIMEOUT_SECONDS_DEFAULT = 900;
 
-/** The same definition with a timeout the model did not supply. */
+export const MS_TIMEOUT_THRESHOLD = 60_000;
+
+export function normalizeTimeoutSeconds(timeout: number): number {
+	return Number.isFinite(timeout) && timeout >= MS_TIMEOUT_THRESHOLD ? Math.round(timeout / 1000) : timeout;
+}
+
+/** Supply the default and keep explicit timeouts within Node's timer range. */
 export function boundedCommand(definition: ToolDefinition, seconds: number = COMMAND_TIMEOUT_SECONDS_DEFAULT): ToolDefinition {
 	const execute = definition.execute.bind(definition);
 	return {
 		...definition,
 		execute: (toolCallId, params, signal, onUpdate, ctx) => {
 			const named = (params as { timeout?: number } | undefined)?.timeout;
-			return execute(toolCallId, { ...(params as object), timeout: named ?? seconds } as never, signal, onUpdate, ctx);
+			return execute(toolCallId, { ...(params as object), timeout: Math.min(normalizeTimeoutSeconds(named ?? seconds), 2_147_483) } as never, signal, onUpdate, ctx);
 		},
 	};
 }
@@ -56,12 +62,19 @@ export function boundedCommand(definition: ToolDefinition, seconds: number = COM
 /** Live Studio build-main-4 edited files through heredocs while `edit` was available. */
 export const EDIT_PREFERENCE = "Change project files with edit and write, not bash or execute heredocs, python3, perl or sed.";
 
+export const SEARCH_PREFERENCE = "Use search to find text in project files.";
+export const READ_PREFERENCE = "Use read to inspect files and page through long results.";
+
+const TOOL_PREFERENCES: Partial<Record<BaselineToolName, string>> = { edit: EDIT_PREFERENCE, read: READ_PREFERENCE, search: SEARCH_PREFERENCE };
+
 export function baselineToolDefinitions(cwd: string): ToolDefinition[] {
 	const definitions: ToolDefinition[] = [];
 	for (const name of BASELINE_TOOL_NAMES) {
 		const raw = BASELINE_TOOL_MAP[name](cwd) as unknown as ToolDefinition;
 		const definition = raw.name === name ? raw : { ...raw, name, label: name };
-		definitions.push(name === "execute" ? boundedCommand(definition) : name === "edit" ? { ...definition, promptGuidelines: [...(definition.promptGuidelines ?? []), EDIT_PREFERENCE] } : definition);
+		const preference = TOOL_PREFERENCES[name];
+		if (name === "execute") definitions.push(boundedCommand(definition));
+		else definitions.push(preference ? { ...definition, promptGuidelines: [...(definition.promptGuidelines ?? []), preference] } : definition);
 	}
 	return definitions;
 }

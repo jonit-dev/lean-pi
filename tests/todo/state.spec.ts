@@ -9,7 +9,7 @@
 import { describe, expect, it } from "vitest";
 import { createCommandRegistry, type CommandContext, type CommandRegistry, type CommandResult } from "../../src/commands/registry.js";
 import { registerTodoCommands } from "../../src/todo/commands.js";
-import { createTodoList, type TodoCarrier, type TodoItem } from "../../src/todo/state.js";
+import { createTodoList, findItem, completeItem, type TodoCarrier, type TodoItem } from "../../src/todo/state.js";
 
 const context: CommandContext = { cwd: "/tmp/leanpi-todo-state" };
 
@@ -121,4 +121,20 @@ describe("todo state and /todo (AC-1)", () => {
 		expect(list.clear().ok).toBe(true);
 		expect(state.todo?.map((item) => item.criterion)).toEqual(["AC-2"]);
 	});
+});
+
+it("accepts stable one-based slugs and repeats completion without changing the list", async () => {
+	const items: TodoItem[] = [
+		{ id: "a", text: "first", status: "in_progress" },
+		{ id: "b", text: "second", status: "pending" },
+		{ id: "3", text: "literal numeric ID", status: "pending" },
+	];
+	expect(findItem(items, "1")).toBe(items[0]);
+	expect(findItem(items, "3")).toBe(items[2]);
+	expect(findItem(items, "0")).toBeUndefined();
+	expect(findItem(items, "99999999999999999999")).toBeUndefined();
+	expect(await completeItem(items, "1")).toMatchObject({ ok: true });
+	const afterCompletion = structuredClone(items);
+	expect(await completeItem(items, "1")).toMatchObject({ ok: true });
+	expect(items).toEqual(afterCompletion);
 });
