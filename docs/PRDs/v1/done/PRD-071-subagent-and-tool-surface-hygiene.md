@@ -1,6 +1,6 @@
 # PRD-071: Subagent Normalization, Idempotent Todos, and Search Hygiene
 
-**Status:** IN PROGRESS
+**Status:** DONE — 2026-12-02. All acceptance criteria and phases verified.
 **Priority:** P2 — 36.9% subagent failure rate (36.4% even after pi-subagents 0.88.1), 9.7% todo_update error rate, and 4 `search` calls vs 5,930 `rg/grep` bash calls.
 **Complexity:** 1 (LOW); risk override: none.
 **Owner:** Joao
@@ -36,25 +36,25 @@ flowchart TD
 
 ## Acceptance Criteria
 
-- [x] AC-1: `registerSubagentRouting` maps `general`, `general-purpose`, `review`, `explore`, and `plan` aliases to valid configured agents without `Unknown agent:` errors. proof: `corepack pnpm vitest run tests/subagents/route.spec.ts`
-- [x] AC-2: Guessed `input.model` strings (`anthropic/*`, `claude-cli/*`, `opencode-go/*`, `codex/*`) normalize to configured LeanPi models instead of hitting `:45` early return. proof: `corepack pnpm vitest run tests/subagents/route.spec.ts`
-- [x] AC-3: `findItem` resolves `"1"` through `slugAt(0)` while `completeItem` returns `ok: true` when re-marking a completed item done. proof: `corepack pnpm vitest run tests/todo/state.spec.ts`
-- [x] AC-4: Baseline `search`, `read`, plus wrapped `bash` carry non-empty preference guidelines without breaking existing prompt snapshots. proof: `corepack pnpm vitest run tests/cli/background.spec.ts tests/cli-bootstrap.spec.ts`
-- [ ] AC-5: All subagent, todo, and tool-surface changes pass project unit suites, typecheck, plus lint cleanly. proof: `corepack pnpm build && corepack pnpm test && corepack pnpm typecheck && corepack pnpm lint`
+- [x] AC-1: `registerSubagentRouting` maps `general`, `general-purpose`, `review`, `explore`, and `plan` aliases to valid configured agents without `Unknown agent:` errors. proof: `pnpm vitest run tests/subagents/route.spec.ts`
+- [x] AC-2: Guessed `input.model` strings (`anthropic/*`, `claude-cli/*`, `opencode-go/*`, `codex/*`) normalize to configured LeanPi models instead of hitting `:45` early return. proof: `pnpm vitest run tests/subagents/route.spec.ts`
+- [x] AC-3: `findItem` resolves `"1"` through `slugAt(0)` while `completeItem` returns `ok: true` when re-marking a completed item done. proof: `pnpm vitest run tests/todo/state.spec.ts`
+- [x] AC-4: Baseline `search`, `read`, plus wrapped `bash` carry non-empty preference guidelines without breaking existing prompt snapshots. proof: `pnpm vitest run tests/cli/background.spec.ts tests/cli-bootstrap.spec.ts`
+- [x] AC-5: All subagent, todo, and tool-surface changes pass project unit suites, typecheck, plus lint cleanly. proof: `pnpm build && pnpm test && pnpm typecheck && pnpm lint`
 
 ## Execution Phases
 
 #### Phase 1: Subagent Alias and Model Normalization (`[local]`)
 - Refactor `src/subagents/route.ts:35-79` to resolve common guessed agent names (`general`, `general-purpose`, `review`, `explore`, `plan`) and normalize explicit `input.model` provider prefixes (`:45`) against configured LeanPi roles/models before dispatch.
-- [x] Phase 1 complete: subagent routing tests pass for alias resolution plus model-prefix normalization. proof: `corepack pnpm vitest run tests/subagents/route.spec.ts`
+- [x] Phase 1 complete: subagent routing tests pass for alias resolution plus model-prefix normalization. proof: `pnpm vitest run tests/subagents/route.spec.ts`
 
 #### Phase 2: Todo Numeric Lookup and Idempotent Completion (`[local]`)
 - Update `findItem` (`src/todo/state.ts:85-87`) with 1-based numeric string fallback via `slugAt`, make `completeItem` (`src/todo/state.ts:148-164`) idempotent when already `done`, and check tool descriptions in `src/todo/tool.ts:88-106`.
-- [x] Phase 2 complete: numeric index lookups plus repeat `done` calls succeed in todo tests. proof: `corepack pnpm vitest run tests/todo/state.spec.ts`
+- [x] Phase 2 complete: numeric index lookups plus repeat `done` calls succeed in todo tests. proof: `pnpm vitest run tests/todo/state.spec.ts`
 
 #### Phase 3: Tool Preference Guidelines and Verification (`[shared]`)
 - Attach `SEARCH_PREFERENCE` plus `READ_PREFERENCE` in `src/core/tools.ts:57-67` alongside `EDIT_PREFERENCE`, add the corresponding guidance to wrapped `bash` (`src/cli/background.ts:135`), update `docs/PRDs/v1/ROADMAP.md`, and archive this PRD once verified.
-- [ ] Phase 3 complete: baseline `search`, `read`, plus wrapped `bash` pass tool guidelines checks alongside green suite validation. proof: `corepack pnpm vitest run tests/cli/background.spec.ts tests/cli-bootstrap.spec.ts && corepack pnpm build && corepack pnpm test && corepack pnpm typecheck && corepack pnpm lint`
+- [x] Phase 3 complete: baseline `search`, `read`, plus wrapped `bash` pass tool guidelines checks alongside green suite validation. proof: `pnpm vitest run tests/cli/background.spec.ts tests/cli-bootstrap.spec.ts && pnpm build && pnpm test && pnpm typecheck && pnpm lint`
 
 ## Integration Ledger
 
@@ -74,3 +74,5 @@ flowchart TD
 ## Verification
 
 Opus 5.5 high identified that async children use a separate registry and that shell guidance named unavailable tools on no-builtin-tools launches. Both regressions failed before the review fix. The focused run passed 22 cases across five files, including repeated todo_update calls and preserving existing agent selectors. The installed upstream agent resolver returns an empty result for missing names and reports ambiguity separately.
+
+The integrated implementation at `a32add1` passed `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test`. The full suite passed 1,298 tests with 12 skipped. [GitHub Actions run 47019924518](https://github.com/jonit-dev/lean-pi/actions/runs/47019924518)

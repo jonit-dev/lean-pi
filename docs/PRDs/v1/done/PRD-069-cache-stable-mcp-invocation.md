@@ -1,6 +1,6 @@
 # PRD-069: Cache-Stable MCP Discovery and Invocation
 
-**Status:** IN PROGRESS
+**Status:** DONE — 2026-12-02. All acceptance criteria and phases verified.
 **Priority:** P0 — mid-loop `mcp_request` tool-list mutations caused 73 / 171 tool-loop cache busts (15.22M uncached tokens, +$2.24) plus 40 unloaded-tool errors.
 **Complexity:** 2 (MEDIUM); risk override: none.
 **Owner:** Joao
@@ -35,17 +35,17 @@ flowchart LR
 
 ## Acceptance Criteria
 
-- [x] AC-1: Calling `mcp_request` returns full tool input schemas without triggering `host.setActiveTools`. proof: `corepack pnpm vitest run tests/mcp/execution.spec.ts`
-- [x] AC-2: Static `mcp_call` executes configured MCP tools through `{ server, tool, arguments }` across turns without mutating active tools. proof: `corepack pnpm vitest run tests/mcp/execution.spec.ts`
+- [x] AC-1: Calling `mcp_request` returns full tool input schemas without triggering `host.setActiveTools`. proof: `pnpm vitest run tests/mcp/execution.spec.ts`
+- [x] AC-2: Static `mcp_call` executes configured MCP tools through `{ server, tool, arguments }` across turns without mutating active tools. proof: `pnpm vitest run tests/mcp/execution.spec.ts`
 - [x] AC-3: `toolSurfaceLane` keeps session active tools identical across consecutive user turns when MCP tools are requested. proof: the two-turn provider-request assertion in `tests/mcp/execution.spec.ts` and startup checks in `tests/wiring.spec.ts` and `tests/bootstrap.spec.ts`
-- [x] AC-4: `classifyScopes` routes valid or malformed `mcp_call` inputs strictly to `"mcp"` scope without falling through to `"shell"`. proof: `corepack pnpm vitest run tests/permissions/engine.spec.ts tests/permissions/guard.spec.ts`
-- [ ] AC-5: Two sequential turns invoking `mcp_request` followed by `mcp_call` keep serialized tool definitions byte-identical while full suite passes. proof: `corepack pnpm build && corepack pnpm test && corepack pnpm typecheck && corepack pnpm lint`
+- [x] AC-4: `classifyScopes` routes valid or malformed `mcp_call` inputs strictly to `"mcp"` scope without falling through to `"shell"`. proof: `pnpm vitest run tests/permissions/engine.spec.ts tests/permissions/guard.spec.ts`
+- [x] AC-5: Two sequential turns invoking `mcp_request` followed by `mcp_call` keep serialized tool definitions byte-identical while full suite passes. proof: `pnpm build && pnpm test && pnpm typecheck && pnpm lint`
 
 ## Execution Phases
 
 #### Phase 1: Schema-Only Discovery and `mcp_call` Tool (`[shared]`)
 - Add `MCP_CALL_TOOL_NAME = "mcp_call"` and dispatcher in `src/mcp/tools.ts`, convert `mcpRequestDefinition` (`:149-205`) to return admitted schemas inline without mutating `host.setActiveTools` (`:108`), and update `tests/mcp/execution.spec.ts` (`red -> green`).
-- [x] Phase 1 complete: `mcp_request` returns schemas without `setActiveTools` calls while `mcp_call` dispatches MCP calls cleanly. proof: `corepack pnpm vitest run tests/mcp/execution.spec.ts`
+- [x] Phase 1 complete: `mcp_request` returns schemas without `setActiveTools` calls while `mcp_call` dispatches MCP calls cleanly. proof: `pnpm vitest run tests/mcp/execution.spec.ts`
 
 #### Phase 2: Static Tool Registration and Turn-Lane Freeze (`[owner]`)
 - Register `mcp_call` alongside `mcp_request` in `src/index.ts:1502-1504` (`:1907-1928`) so `setActiveToolsByName` runs once at startup, update `toolSurfaceLane` (`src/commands/turn-lanes.ts:165-175`, `:172`) not to add/remove `mcp__*` entries mid-session, and update startup tool-list assertions in `tests/wiring.spec.ts` (`:112`) and `tests/bootstrap.spec.ts` (`:118, 210`).
@@ -53,7 +53,7 @@ flowchart LR
 
 #### Phase 3: Permission Scoping, Ledger Sync, and Suite Verification (`[local]`)
 - Harden `classifyScopes` (`src/permissions/rules.ts:567-575`) so `mcp_call` always resolves to `"mcp"` scope even on partial inputs, register the FR in `docs/PRDs/v1/ROADMAP.md`, cross-note `PRD-061` Phase 1 supersession, and move to `docs/PRDs/v1/done/` once verified.
-- [ ] Phase 3 complete: permission rules keep malformed `mcp_call` in `mcp` scope while full test suite passes. proof: `corepack pnpm vitest run tests/permissions/engine.spec.ts tests/permissions/guard.spec.ts && corepack pnpm build && corepack pnpm test && corepack pnpm typecheck && corepack pnpm lint`
+- [x] Phase 3 complete: permission rules keep malformed `mcp_call` in `mcp` scope while full test suite passes. proof: `pnpm vitest run tests/permissions/engine.spec.ts tests/permissions/guard.spec.ts && pnpm build && pnpm test && pnpm typecheck && pnpm lint`
 
 ## Integration Ledger
 
@@ -77,3 +77,7 @@ flowchart LR
 - Auto-loading arbitrary external `mcp__*` functions into every session's top-level tool schema array.
 
 Opus 5.5 high identified unhandled setup rejection, provider schema compatibility, and missing coverage for bundled-server dispatch and artifact redaction. The routers register at startup and reuse one bounded discovery promise. JEV-enabled startup does not wait for remote schemas. JEV-disabled startup preserves its bounded direct tools. Wire-level tests compare the complete serialized tool definitions across turns. LSP may still change its own active tools when a turn selects another LSP mode.
+
+Post-review focused verification passed 59 tests across MCP execution, selection, vendor projection, and permissions. The real bundled Playwright call was also rerun successfully on the integration checkout.
+
+The integrated implementation at `a32add1` passed `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test`. The full suite passed 1,298 tests with 12 skipped. [GitHub Actions run 47019924518](https://github.com/jonit-dev/lean-pi/actions/runs/47019924518)

@@ -1,6 +1,6 @@
 # PRD-070: Bounded Image Compression and High-Water Context Pruning
 
-**Status:** IN PROGRESS
+**Status:** DONE — 2026-12-02. All acceptance criteria and phases verified.
 **Priority:** P1 — 549 uncompressed image blocks bloated 63 sessions by 474.5 MB (up to 52.06 MB / 49 images in one session).
 **Complexity:** 2 (MEDIUM); risk override: none.
 **Owner:** Joao
@@ -43,25 +43,25 @@ flowchart TD
 
 ## Acceptance Criteria
 
-- [x] AC-1: Oversized image tool results archive raw bytes via `ArtifactStore` while compressed payload stays under `image_max_bytes`. proof: `corepack pnpm vitest run tests/context-image-budget.spec.ts`
-- [x] AC-2: `installToolOutputPipeline` processes image-only `tool_result` outputs even when `text.length === 0`. proof: `corepack pnpm vitest run tests/context-image-budget.spec.ts tests/context-artifacts.test.ts`
-- [x] AC-3: History with at most `8` images under `4 MB` triggers zero `context_edit` mutations across turns. proof: `corepack pnpm vitest run tests/context-image-budget.spec.ts`
-- [x] AC-4: Crossing `image_max_live` (`8`) or `image_total_max_bytes` (`4 MB`) batch-evicts older images while keeping the newest `2`. proof: `corepack pnpm vitest run tests/context-image-budget.spec.ts tests/context-image-refusal.spec.ts`
-- [ ] AC-5: `ContextConfig` validates image budget settings via `parseContext` while full suite checks stay green. proof: `corepack pnpm vitest run tests/config.spec.ts && corepack pnpm build && corepack pnpm test && corepack pnpm typecheck && corepack pnpm lint`
+- [x] AC-1: Oversized image tool results archive raw bytes via `ArtifactStore` while compressed payload stays under `image_max_bytes`. proof: `pnpm vitest run tests/context-image-budget.spec.ts`
+- [x] AC-2: `installToolOutputPipeline` processes image-only `tool_result` outputs even when `text.length === 0`. proof: `pnpm vitest run tests/context-image-budget.spec.ts tests/context-artifacts.test.ts`
+- [x] AC-3: History with at most `8` images under `4 MB` triggers zero `context_edit` mutations across turns. proof: `pnpm vitest run tests/context-image-budget.spec.ts`
+- [x] AC-4: Crossing `image_max_live` (`8`) or `image_total_max_bytes` (`4 MB`) batch-evicts older images while keeping the newest `2`. proof: `pnpm vitest run tests/context-image-budget.spec.ts tests/context-image-refusal.spec.ts`
+- [x] AC-5: `ContextConfig` validates image budget settings via `parseContext` while full suite checks stay green. proof: `pnpm vitest run tests/config.spec.ts && pnpm build && pnpm test && pnpm typecheck && pnpm lint`
 
 ## Execution Phases
 
 #### Phase 1: Image Budget Config and Compression Helper (`[local]`)
 - Extend `ContextConfig` (`src/core/types.ts:273-274`) with image budget fields plus defaults in `parseContext` (`src/core/config.ts:377-386`), implement `compressToolImages` plus `pruneImageHighWater` in `src/context/image-budget.ts` using public `resizeImage` from `"@earendil-works/pi-coding-agent"`, and add `tests/context-image-budget.spec.ts` alongside `tests/config.spec.ts`.
-- [x] Phase 1 complete: unit tests prove raw PNG archival, `resizeImage` compression, and zero eviction below high-water marks. proof: `corepack pnpm vitest run tests/context-image-budget.spec.ts tests/config.spec.ts`
+- [x] Phase 1 complete: unit tests prove raw PNG archival, `resizeImage` compression, and zero eviction below high-water marks. proof: `pnpm vitest run tests/context-image-budget.spec.ts tests/config.spec.ts`
 
 #### Phase 2: Tool-Result Admission Pipeline Fix (`[owner]`)
 - Update `installToolOutputPipeline` (`src/index.ts:357-371`) so `:362` does not short-circuit when image blocks are present, run `compressToolImages` at admission, and include the original `artifact://image/<sha>` URI in the companion text note.
-- [x] Phase 2 complete: empty-text image tool results are archived plus resized before entering live history. proof: `corepack pnpm vitest run tests/context-image-budget.spec.ts tests/context-artifacts.test.ts`
+- [x] Phase 2 complete: empty-text image tool results are archived plus resized before entering live history. proof: `pnpm vitest run tests/context-image-budget.spec.ts tests/context-artifacts.test.ts`
 
 #### Phase 3: Batch High-Water Pruning and Verification (`[owner]`)
 - Hook `pruneImageHighWater` into `agent_before_settle` (`src/index.ts:1161-1163`) alongside `dropRefusedImages`, register the FR in `docs/PRDs/v1/ROADMAP.md`, and archive this PRD into `docs/PRDs/v1/done/` once verified.
-- [ ] Phase 3 complete: high-water plateau eviction preserves the newest 2 images while all project checks pass. proof: `corepack pnpm vitest run tests/context-image-refusal.spec.ts && corepack pnpm build && corepack pnpm test && corepack pnpm typecheck && corepack pnpm lint`
+- [x] Phase 3 complete: high-water plateau eviction preserves the newest 2 images while all project checks pass. proof: `pnpm vitest run tests/context-image-refusal.spec.ts && pnpm build && pnpm test && pnpm typecheck && pnpm lint`
 
 ## Verification
 
@@ -85,3 +85,7 @@ flowchart TD
 - Changing Pi's `image-refusal.ts` error-recovery behavior when a model endpoint rejects vision inputs.
 
 Opus 5.5 high identified repeated eviction when retained images alone exceed the byte cap, a resize result that fits but reports no resize, insufficient tool-result coverage, and missing SDK config validation. The settlement policy preserves the configured recent images. When those images alone exceed the byte cap, the same byte limit applies to older images and the count cap still applies to all images. One turn can accumulate more images before settlement. The regression suites cover real Pi tool results and skip retry backoff for permanent image refusals.
+
+Post-review image budget, image refusal, artifact, and config suites passed 45 tests. The integrated refusal case recovered in two provider requests with the default retry configuration.
+
+The integrated implementation at `a32add1` passed `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test`. The full suite passed 1,298 tests with 12 skipped. [GitHub Actions run 47019924518](https://github.com/jonit-dev/lean-pi/actions/runs/47019924518)

@@ -1,6 +1,6 @@
 # PRD-068: Transient Rate-Limit Recovery and Quota Classification
 
-**Status:** IN PROGRESS
+**Status:** DONE — 2026-12-02. All acceptance criteria and phases verified.
 **Priority:** P0 — 104 transient 429 rate-limit errors killed 4 sessions on the spot, burned 14s retry budgets in 3 tries, and pushed burst retries into 60m external CLI fallbacks.
 **Complexity:** 2 (MEDIUM); risk override: none.
 **Owner:** Joao
@@ -38,25 +38,25 @@ flowchart TD
 
 ## Acceptance Criteria
 
-- [x] AC-1: `ensureRetryDefaults` writes `{ enabled: true, maxRetries: 5, baseDelayMs: 2000 }` into Pi `settings.json` only when unset, preserving explicit user overrides. proof: `corepack pnpm vitest run tests/cli/launch.spec.ts`
-- [x] AC-2: `classifyAssistantFailure` returns `"transient_rate_limit"` for HTTP `429` / `rate_limit_error`, `"quota"` for `GoUsageLimitError`, `FreeUsageLimitError`, `402`, and `"auth"` for `401`/`403`. proof: `corepack pnpm vitest run tests/backends/session-limits.spec.ts`
-- [x] AC-3: `resolveRoleAvoiding` with `nativeOnly: true` never returns an `external_harness` backend from `ROLE_FALLBACK_CHAINS`. proof: `corepack pnpm vitest run tests/backends/session-limits.spec.ts`
-- [x] AC-4: `agent_before_settle` on exhausted `"transient_rate_limit"` attempts neither triggers `claude`/`codex` fallback nor awaits an unabortable timer. proof: `corepack pnpm vitest run tests/cli/session-fallback.spec.ts`
-- [ ] AC-5: Existing `quota` (`GoUsageLimitError` / `402`) handling still triggers `SessionLimits` cooldown plus fallback cleanly with green full suite checks. proof: `corepack pnpm build && corepack pnpm test && corepack pnpm typecheck && corepack pnpm lint`
+- [x] AC-1: `ensureRetryDefaults` writes `{ enabled: true, maxRetries: 5, baseDelayMs: 2000 }` into Pi `settings.json` only when unset, preserving explicit user overrides. proof: `pnpm vitest run tests/cli/launch.spec.ts`
+- [x] AC-2: `classifyAssistantFailure` returns `"transient_rate_limit"` for HTTP `429` / `rate_limit_error`, `"quota"` for `GoUsageLimitError`, `FreeUsageLimitError`, `402`, and `"auth"` for `401`/`403`. proof: `pnpm vitest run tests/backends/session-limits.spec.ts`
+- [x] AC-3: `resolveRoleAvoiding` with `nativeOnly: true` never returns an `external_harness` backend from `ROLE_FALLBACK_CHAINS`. proof: `pnpm vitest run tests/backends/session-limits.spec.ts`
+- [x] AC-4: `agent_before_settle` on exhausted `"transient_rate_limit"` attempts neither triggers `claude`/`codex` fallback nor awaits an unabortable timer. proof: `pnpm vitest run tests/cli/session-fallback.spec.ts`
+- [x] AC-5: Existing `quota` (`GoUsageLimitError` / `402`) handling still triggers `SessionLimits` cooldown plus fallback cleanly with green full suite checks. proof: `pnpm build && pnpm test && pnpm typecheck && pnpm lint`
 
 ## Execution Phases
 
 #### Phase 1: Esc-Safe Pi Retry Defaults (`[shared]`)
 - Add `ensureRetryDefaults(agentDir, settingsOverride?)` using atomic temp+rename (`src/subagents/index.ts:118-141` pattern) inside `src/cli/launch.ts` around `resolveAgentDir` (`:412-418`), invoking it on launch and in `src/index.ts` session init so nested sessions get the `5`-retry / `2000ms` base window without mutating user-configured `retry` keys.
-- [x] Phase 1 complete: unset Pi `retry` settings initialize to 5 retries at 2000ms base delay while user overrides stay untouched. proof: `corepack pnpm vitest run tests/cli/launch.spec.ts`
+- [x] Phase 1 complete: unset Pi `retry` settings initialize to 5 retries at 2000ms base delay while user overrides stay untouched. proof: `pnpm vitest run tests/cli/launch.spec.ts`
 
 #### Phase 2: Three-Way Failure Classification (`[local]`)
 - Refactor `src/backends/session-limits.ts:16-60` (`AssistantFailureKind = "transient_rate_limit" | "quota" | "auth"`), separating `QUOTA` (`GoUsageLimitError`, `FreeUsageLimitError`, `\b402\b`, `insufficient (account) funds`, explicit quota exhaustion) from `TRANSIENT_RATE_LIMIT` (`\b429\b`, `rate[ -]?limit`) before regex fallback, and update existing `tests/backends/session-limits.spec.ts` expectations (`"limit"` -> `"quota"` / `"transient_rate_limit"`).
-- [x] Phase 2 complete: unit suite verifies red-to-green classification for 429 rate limits, GoUsageLimitError, FreeUsageLimitError, 402, and 403 messages. proof: `corepack pnpm vitest run tests/backends/session-limits.spec.ts`
+- [x] Phase 2 complete: unit suite verifies red-to-green classification for 429 rate limits, GoUsageLimitError, FreeUsageLimitError, 402, and 403 messages. proof: `pnpm vitest run tests/backends/session-limits.spec.ts`
 
 #### Phase 3: Native-Only Transient Fallback and Verification (`[owner]`)
 - Extend `resolveRoleAvoiding` in `src/core/roles.ts:69-84` with `options?: { nativeOnly?: boolean }`, update `agent_before_settle` in `src/index.ts:1161-1182` to pass `nativeOnly: true` on `"transient_rate_limit"`, update `docs/PRDs/v1/ROADMAP.md` with the FR entry, and move this PRD to `docs/PRDs/v1/done/` once verified.
-- [ ] Phase 3 complete: integration test proves 429 streaks avoid external CLI fallback while full checks pass. proof: `corepack pnpm vitest run tests/cli/session-fallback.spec.ts && corepack pnpm build && corepack pnpm test && corepack pnpm typecheck && corepack pnpm lint`
+- [x] Phase 3 complete: integration test proves 429 streaks avoid external CLI fallback while full checks pass. proof: `pnpm vitest run tests/cli/session-fallback.spec.ts && pnpm build && pnpm test && pnpm typecheck && pnpm lint`
 
 ## Integration Ledger
 
@@ -76,3 +76,5 @@ flowchart TD
 ## Verification
 
 Opus 5.5 high identified classification precedence, disk writes from injected SDK settings, and missing terminal warnings. Review regressions failed before the fixes. All 69 focused tests then passed using an isolated home. The built CLI smoke confirmed the exact retry settings existed before the first provider request. The session tests cover real Pi Escape cancellation and quota fallback to a stub CLI.
+
+The integrated implementation at `a32add1` passed `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test`. The full suite passed 1,298 tests with 12 skipped. [GitHub Actions run 47019924518](https://github.com/jonit-dev/lean-pi/actions/runs/47019924518)

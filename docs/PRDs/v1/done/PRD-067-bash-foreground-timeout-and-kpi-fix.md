@@ -1,6 +1,6 @@
 # PRD-067 — Foreground bash cannot freeze a session, and `pnpm kpi` runs on pi-subagents 0.88
 
-**Status:** IN PROGRESS
+**Status:** DONE — 2026-12-02. All acceptance criteria and phases verified.
 **Priority:** P0 — 120 foreground `bash` calls froze turns for up to 3,600 s (including an operator-aborted 53-minute hang and a 2,400,000 s 32-bit timer overflow), and `pnpm kpi` crashes with `ENOTDIR` on every machine running `pi-subagents` 0.88.
 **Complexity:** 1 (LOW); risk override: none.
 **Owner:** Joao
@@ -81,13 +81,15 @@ flowchart TD
 - [x] Phase 2 outcome verified (`loadSources` skips non-directories, `pnpm kpi` runs cleanly on live `~/.pi/agent/sessions/`) — proof: `pnpm vitest run tests/ux-kpi.test.ts && pnpm kpi` — covers AC-4, AC-5.
 
 #### Phase 3: Regression verification
-**Status:** IN PROGRESS
+**Status:** DONE
 **Files:** none
 **Implementation:** Build extensions and run the full test, typecheck, and lint gates.
-- [ ] Phase 3 outcome verified (no regressions across test, typecheck, lint, or build) — proof: `pnpm build && pnpm test && pnpm typecheck && pnpm lint` — covers AC-1 to AC-5.
+- [x] Phase 3 outcome verified (no regressions across test, typecheck, lint, or build) — proof: `pnpm build && pnpm test && pnpm typecheck && pnpm lint` — covers AC-1 to AC-5.
 
 ## Verification
 
 GitHub Actions run 47016899688 passed pnpm build, pnpm typecheck, pnpm lint, and pnpm test at 3704190. Locally, the full suite reproduced 34 failures also present on main. Three additional failures in CLI trust and LSP passed when those suites were rerun separately (8/8).
 
 Opus 5.5 high flagged the zero timeout, the blocked-sleep message, the test fixture for timeout advice, and the KPI units. Four new assertions failed before the changes. The three affected suites then passed 79 tests. The live KPI covers a rolling 30-day scan across all session directories. Its count is distinct from F1’s selected 18-day sample. A separate scan found 9,226 distinct qualifying tool-call IDs in that rolling window.
+
+The integrated implementation at `a32add1` passed `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test`. The full suite passed 1,298 tests with 12 skipped. [GitHub Actions run 47019924518](https://github.com/jonit-dev/lean-pi/actions/runs/47019924518)
