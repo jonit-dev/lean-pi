@@ -123,7 +123,7 @@ describe("session-model fallback after a provider limit", () => {
 		// The turn runs, and Pi's loop reports the 429 the provider sent.
 		await handlers.get("agent_end")?.({ messages: [{ role: "assistant", stopReason: "error", errorMessage: '429: {"type":"GoUsageLimitError"}' }] }, ctx);
 		// Pi emits this once its own auto-retry is done; the limit is judged here.
-		await handlers.get("agent_before_settle")?.({ entries: [] }, ctx);
+		await handlers.get("agent_before_settle")?.({ entries: [], context: { contextEntries: [] } }, ctx);
 
 		await handlers.get("agent_settled")?.({ aborted: false }, ctx);
 		await handlers.get("before_agent_start")?.({ messageType: "user", prompt: "second", systemPrompt: "sys" }, ctx);

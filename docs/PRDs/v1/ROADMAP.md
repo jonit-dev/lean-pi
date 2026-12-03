@@ -1896,6 +1896,8 @@ High-consequence actions require higher confidence thresholds.
 
 **FR-107 — SHOULD:** Avoid generative summarization when deterministic reduction suffices.
 
+**FR-108 — MUST:** Archive oversized tool images before resizing them for inline context. Keep live history stable until the image count or encoded byte watermark is exceeded, then prune older images together and retain the newest images.
+
 ---
 
 ## RTK

@@ -37,6 +37,24 @@ anything over `context.artifact_threshold_bytes` becomes a reference, and the
 `artifact` tool (the one tool beyond the five baseline names) expands it.
 `ArtifactNotFoundError` is the only failure mode.
 
+## Image budgets
+
+Tool results with an image above `context.image_max_bytes` (512 KiB of
+base64 by default) store the original tool-result bytes under
+`artifact://image/<sha256>`. Pi resizes the inline image to fit
+`context.image_max_width` and `context.image_max_height` (1600 px each)
+and the byte limit. If it cannot fit the image, the result carries the
+artifact reference alone. The original binary file is under
+`.leanpi/artifacts/<session-id>/artifacts/image/<sha256>`.
+
+At settlement, more than `context.image_max_live` (8) live images or
+`context.image_total_max_bytes` (4 MiB of base64) triggers one batch of
+context edits. The batch keeps the newest `context.image_keep_recent`
+images (2), even if those images alone exceed the byte watermark. The
+edits preserve text and artifact references. User attachments are
+unmodified at admission, and the original session entries remain
+available after their older images leave model context.
+
 ## Modules
 
 | Module | Owns |

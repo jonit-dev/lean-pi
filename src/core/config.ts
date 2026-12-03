@@ -374,18 +374,45 @@ function parseMcp(raw: unknown): LeanPiConfig["mcp"] {
 	return { maxTools: (maxTools as number | undefined) ?? 6, state };
 }
 
+export const DEFAULT_CONTEXT_CONFIG: LeanPiConfig["context"] = {
+	artifact_threshold_bytes: 32_768,
+	compaction_threshold_bytes: 48_000,
+	working_state_max_bytes: 3000,
+	image_max_bytes: 512 * 1024,
+	image_max_width: 1600,
+	image_max_height: 1600,
+	image_max_live: 8,
+	image_total_max_bytes: 4 * 1024 * 1024,
+	image_keep_recent: 2,
+};
+
 function parseContext(raw: unknown): LeanPiConfig["context"] {
 	const record = raw === undefined ? {} : asRecord(raw, "context");
-	const number = (key: keyof LeanPiConfig["context"], fallback: number): number => {
+	const number = (key: keyof LeanPiConfig["context"]): number => {
 		const value = record[key];
-		if (value === undefined) return fallback;
+		if (value === undefined) return DEFAULT_CONTEXT_CONFIG[key];
 		if (typeof value !== "number" || value <= 0) throw new ConfigError(`must be a positive number`, `context.${key}`);
 		return value;
 	};
+	const integer = (key: keyof LeanPiConfig["context"], min = 1, max = Number.MAX_SAFE_INTEGER, fallback = DEFAULT_CONTEXT_CONFIG[key]): number => {
+		const value = record[key];
+		if (value === undefined) return fallback;
+		if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+			throw new ConfigError(`must be an integer between ${min} and ${max}`, `context.${key}`);
+		}
+		return value;
+	};
+	const maxLive = integer("image_max_live");
 	return {
-		artifact_threshold_bytes: number("artifact_threshold_bytes", 32_768),
-		compaction_threshold_bytes: number("compaction_threshold_bytes", 48_000),
-		working_state_max_bytes: number("working_state_max_bytes", 3000),
+		artifact_threshold_bytes: number("artifact_threshold_bytes"),
+		compaction_threshold_bytes: number("compaction_threshold_bytes"),
+		working_state_max_bytes: number("working_state_max_bytes"),
+		image_max_bytes: integer("image_max_bytes"),
+		image_max_width: integer("image_max_width"),
+		image_max_height: integer("image_max_height"),
+		image_max_live: maxLive,
+		image_total_max_bytes: integer("image_total_max_bytes"),
+		image_keep_recent: integer("image_keep_recent", 0, maxLive, Math.min(DEFAULT_CONTEXT_CONFIG.image_keep_recent, maxLive)),
 	};
 }
 

@@ -269,11 +269,17 @@ export interface RoutingBlockConfig {
 	sites?: Partial<Record<string, boolean>>;
 }
 
-/** Context engine budgets (PRD-014): artifact threshold, compaction trigger, state ceiling. */
+/** Artifact, compaction, working state, and image budgets. */
 export interface ContextConfig {
 	artifact_threshold_bytes: number;
 	compaction_threshold_bytes: number;
 	working_state_max_bytes: number;
+	image_max_bytes: number;
+	image_max_width: number;
+	image_max_height: number;
+	image_max_live: number;
+	image_total_max_bytes: number;
+	image_keep_recent: number;
 }
 
 export interface BenchConfig {

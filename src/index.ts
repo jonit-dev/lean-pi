@@ -29,7 +29,7 @@ import { commandRegistry, type CommandContext, type CommandRegistry } from "./co
 import { registerJevCommands } from "./commands/jev.js";
 import { registerThinkingFoldCommand } from "./commands/thinking-fold.js";
 import { registerSubagentsLimitCommand } from "./commands/subagents-limit.js";
-import { apiKeyFor, ConfigError, loadConfig, toPiConfigValue, writeSkillsState } from "./core/config.js";
+import { apiKeyFor, ConfigError, DEFAULT_CONTEXT_CONFIG, loadConfig, toPiConfigValue, writeSkillsState } from "./core/config.js";
 import { buildStaticPrefix } from "./core/instructions/prefix.js";
 import { LEANPI_EXTENSION_NAME, LEANPI_VERSION } from "./core/package-info.js";
 import { clearCapabilityProviders, compileRecordOf, registerCapabilityProvider, setCompilerContext } from "./compiler/index.js";
@@ -55,6 +55,7 @@ import {
 	type RunVerdict,
 } from "./telemetry/index.js";
 import { createArtifactStore, type ArtifactStore } from "./context/artifacts.js";
+import { compressToolImages, pruneImageHighWater } from "./context/image-budget.js";
 import { dropRefusedImages } from "./context/image-refusal.js";
 import type { WorkingStateSources } from "./context/working-state.js";
 import { reduceToolOutput } from "./rtk/index.js";
@@ -356,18 +357,20 @@ function installToolOutputPipeline(
 			.filter((part): part is { type: "text"; text: string } => part.type === "text")
 			.map((part) => part.text)
 			.join("\n");
-		if (text.length === 0) return undefined;
 		const input = { output: text, kind: event.toolName, sourceRef: `${event.toolName}:${event.toolCallId}` };
-		if (event.toolName === MCP_REQUEST_TOOL_NAME) {
+		if (text.length > 0 && event.toolName === MCP_REQUEST_TOOL_NAME) {
 			// The model needs the full schema in context to build its next call.
 			deps.artifacts.capture(input);
 			return undefined;
 		}
-		const reduced = await reduceToolOutput(input, { store: deps.artifacts, config: deps.config, cwd: deps.cwd, jev: deps.jev });
-		if (reduced.text === text) return undefined;
-		// The non-text parts keep their position; only the text channel is reduced.
-		const rest = event.content.filter((part) => part.type !== "text");
-		return { content: [{ type: "text" as const, text: reduced.text }, ...rest] };
+		const reduced = text.length === 0 ? undefined : await reduceToolOutput(input, { store: deps.artifacts, config: deps.config, cwd: deps.cwd, jev: deps.jev });
+		const textChanged = reduced !== undefined && reduced.text !== text;
+		const content = textChanged
+			? [{ type: "text" as const, text: reduced.text }, ...event.content.filter((part) => part.type !== "text")]
+			: event.content;
+		const compressed = await compressToolImages(content, deps.artifacts, deps.config.context, input.sourceRef);
+		if (!compressed && !textChanged) return undefined;
+		return { content: compressed ?? content, ...(textChanged ? {} : { structuredContent: event.structuredContent }) };
 	});
 }
 
@@ -1161,33 +1164,35 @@ function installTurnHooks(
 	pi.on("agent_before_settle", async (event, ctx) => {
 		const unblocked = dropRefusedImages(event, ctx);
 		if (unblocked) return unblocked;
+		const imageEdits = pruneImageHighWater(event, deps.config.context);
+		const pruned = imageEdits.length ? { entries: [...event.entries, ...imageEdits] } : undefined;
 		const run = pendingRun;
-		if (!run) return;
+		if (!run) return pruned;
 		// Pi has already tried its abortable backoff when this boundary runs.
 		const last = [...settledMessages].reverse().find((message) => message.role === "assistant");
 		const failure = last && classifyAssistantFailure(last);
-		if (!failure || failure.kind === "auth") return;
+		if (!failure || failure.kind === "auth") return pruned;
 		const transient = failure.kind === "transient_rate_limit";
 		if (!transient && !run.pinned && run.backend !== undefined) sessionLimits.mark(run.backend);
-		if (run.pinned || routePins().model || run.retried) return;
+		if (run.pinned || routePins().model || run.retried) return pruned;
 		const failed = [...ctx.sessionManager.getBranch()].reverse().find((entry) => entry.type === "message" && entry.message.role === "assistant");
-		if (!failed) return;
+		if (!failed) return pruned;
 		// Pi already omits the failed attempt when Escape cancels its retry delay.
-		if (transient && !event.context.contextEntries.some((entry) => entry.sourceEntry.id === failed.id && entry.messages.length > 0)) return;
+		if (transient && !event.context.contextEntries.some((entry) => entry.sourceEntry.id === failed.id && entry.messages.length > 0)) return pruned;
 		const chosen = resolveRoleAvoiding(deps.config, run.context.contract?.routing.executor_class ?? run.context.role,
 			(backend) => backend === run.backend || sessionLimits.isLimited(backend), { nativeOnly: transient });
 		if (!chosen || chosen.ref.backend === run.backend || sessionLimits.isLimited(chosen.ref.backend)) {
 			if (transient) ctx.ui.notify("session model is still rate-limited after retries", "warning");
-			return;
+			return pruned;
 		}
 		const model = ctx.modelRegistry.find(piProviderFor(chosen.ref), chosen.ref.model);
-		if (!model || !(await pi.setModel(model))) return;
+		if (!model || !(await pi.setModel(model))) return pruned;
 		run.retried = true;
 		run.backend = chosen.ref.backend;
 		const reason = transient ? "session model is rate-limited" : "session quota exceeded";
 		fallbackNotice = `${reason}; retrying this turn on ${chosen.ref.backend}/${chosen.ref.model}`;
 		// Keep the refusal in raw history while restoring the original runnable request.
-		return { entries: [...event.entries, { type: "context_edit" as const, targetId: failed.id, replacement: null }], continue: true };
+		return { entries: [...(pruned?.entries ?? event.entries), { type: "context_edit" as const, targetId: failed.id, replacement: null }], continue: true };
 	});
 
 	// A fallback may emit two agent_end events; bill and classify the settled turn once.
@@ -1305,7 +1310,10 @@ export function activate(pi: ExtensionAPI, options: ActivateOptions = {}): LeanP
 		for (const name of commandRegistry.list()) commandRegistry.unregister(name);
 	}
 	const commands = options.commands ?? commandRegistry;
-	const config = options.config ?? loadConfig(cwd, {}, env);
+	// Older SDK callers can supply a parsed config that predates image budgets.
+	const config = options.config
+		? { ...options.config, context: { ...DEFAULT_CONTEXT_CONFIG, ...options.config.context } }
+		: loadConfig(cwd, {}, env);
 	// PRD-048 Phase 2: a Manual pick carries across a restart with the model pin,
 	// the hand-picked effort or both; `remember_manual_model: false` keeps it
 	// session-only. Restored once, here, not per session-start reload — a fresh
