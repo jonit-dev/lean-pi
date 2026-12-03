@@ -149,6 +149,13 @@ describe("/help, /status and /config (PRD-016 Phase 1)", () => {
 		}
 	});
 
+	it("reports the live thinking level Pi passes, not unknown, before any contract compiles", async () => {
+		const fixture = surfaceFixture({ config: CONFIG });
+		const session = { id: fixture.manager.getSessionId(), contextTokens: null, contextWindow: 0, thinkingLevel: "max" };
+		expect((await fixture.dispatch("/status", { session })).text).toContain("reasoning: max");
+		expect((await fixture.dispatch("/route", { session })).text).toContain("reasoning: max");
+	});
+
 	it("shows which file won each key, the losing default and the new value after an edit (AC-3)", async () => {
 		const fixture = surfaceFixture({
 			config: { ...CONFIG, models: { quick: { backend: "local", model: "qwen3-coder" }, strong: { backend: "local", model: "stub-model" } }, skills: { maxLoaded: 5 } },

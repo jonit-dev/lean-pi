@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { createCommandRegistry, loadConfig, type CommandRegistry, type CommandResult, type LeanPiConfig } from "../../src/index.js";
+import { createCommandRegistry, loadConfig, type CommandContext, type CommandRegistry, type CommandResult, type LeanPiConfig } from "../../src/index.js";
 import type { RecapController } from "../../src/recap/index.js";
 import {
 	createCommandSurface,
@@ -53,7 +53,7 @@ export interface SurfaceFixture {
 	/** A message appended through Pi's own store, with no live model involved. */
 	append(role: "user" | "toolResult", text: string, extra?: Record<string, unknown>): void;
 	appendAssistant(text: string): void;
-	dispatch(line: string): Promise<CommandResult>;
+	dispatch(line: string, context?: Partial<CommandContext>): Promise<CommandResult>;
 }
 
 export function fixtureEnv(cwd: string): NodeJS.ProcessEnv {
@@ -128,7 +128,7 @@ export function surfaceFixture(options: SurfaceFixtureOptions): SurfaceFixture {
 		configPath,
 		append,
 		appendAssistant: (text) => host.current().appendMessage(assistantMessage(text)),
-		dispatch: (line) => registry.dispatch(line, { cwd }),
+		dispatch: (line, context = {}) => registry.dispatch(line, { cwd, ...context }),
 	};
 }
 

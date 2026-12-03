@@ -34,13 +34,13 @@ function reviewerClassOf(value: string): ReviewerClass | undefined {
 }
 
 /** The §45 lines, in §45's order. */
-export function routeLines(surface: CommandSurface): string[] {
+export function routeLines(surface: CommandSurface, liveThinkingLevel?: string): string[] {
 	const contract = surface.contract;
 	const pins = routePins();
 
 	if (!contract) {
 		const executor = surface.bindingFor(pins.executor_class ?? "quick");
-		const reasoning = surface.host.agent()?.thinkingLevel ?? "unknown";
+		const reasoning = liveThinkingLevel ?? surface.host.agent()?.thinkingLevel ?? "unknown";
 		return [
 			"route: no contract compiled yet",
 			...(pins.prd_required === undefined ? [] : [`PRD: ${pins.prd_required ? "yes" : "no"} (forced)`]),
@@ -96,8 +96,8 @@ export function jevLine(surface: CommandSurface): string {
 	return [`jev: ${wrapped[0]}`, ...wrapped.slice(1).map((line) => `     ${line}`)].join("\n");
 }
 
-export function renderRoute(surface: CommandSurface): string {
-	return [...routeLines(surface), jevLine(surface)].join("\n");
+export function renderRoute(surface: CommandSurface, liveThinkingLevel?: string): string {
+	return [...routeLines(surface, liveThinkingLevel), jevLine(surface)].join("\n");
 }
 
 export function registerRouteCommand(registry: CommandRegistry, surface: CommandSurface): void {
@@ -105,11 +105,11 @@ export function registerRouteCommand(registry: CommandRegistry, surface: Command
 		name: "route",
 		summary: "show the routing decision and the JEV sites; pin the executor lane, the reviewer lane or the PRD requirement",
 		usage: "/route [executor <class>|reviewer <class>|prd force|prd skip|reset]",
-		run: (args): CommandResult => {
+		run: (args, context): CommandResult => {
 			const [subcommand, value] = args.split(/\s+/).filter(Boolean);
 			const sessionId = surface.host.current().getSessionId();
 
-			if (subcommand === undefined) return { ok: true, text: renderRoute(surface) };
+			if (subcommand === undefined) return { ok: true, text: renderRoute(surface, context.session?.thinkingLevel) };
 
 			if (subcommand === "reset") {
 				// PRD-053: a `/model` pin is Manual mode, which only `/model auto` leaves.

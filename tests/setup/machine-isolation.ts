@@ -10,11 +10,12 @@
  * `ownsExecutionLoop` and changed how skills are disclosed — a green suite
  * turning red because a real config appeared in `$HOME`.
  *
- * Only `$XDG_CONFIG_HOME` moves, to an empty directory: it is what config
+ * `$XDG_CONFIG_HOME` moves to an empty directory: it is what config
  * discovery, the credential store and the permission defaults fall back to.
- * `HOME` stays real, because the specs that do assert against the machine's own
- * skill roots (`~/.claude`, `~/.agents/skills`) are opt-in — `LEANPI_REAL_SKILLS`
- * and `LEANPI_PRD_REAL_SKILLS` — and need the real one when they are asked for.
+ * `HOME` moves too, because `~/.leanpi/model.json` (a Manual `/model` pin) put
+ * every session in plain-chat mode and turned 53 specs red on a machine with a
+ * pin. It stays real only for the opt-in specs that assert against the
+ * machine's own skill roots (`LEANPI_REAL_SKILLS`, `LEANPI_PRD_REAL_SKILLS`).
  *
  * `$PI_CODING_AGENT_DIR` moves too, to its own empty directory. The shared
  * `attach` export runs `pi-subagents` on every session, and upstream resolves
@@ -27,5 +28,6 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+if (!process.env.LEANPI_REAL_SKILLS && !process.env.LEANPI_PRD_REAL_SKILLS) process.env.HOME = mkdtempSync(join(tmpdir(), "leanpi-suite-home-"));
 process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), "leanpi-suite-xdg-"));
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "leanpi-suite-agent-"));

@@ -25,7 +25,7 @@ function bindingLine(surface: CommandSurface): string {
 	return parts.join(" · ");
 }
 
-export async function renderStatus(surface: CommandSurface): Promise<string> {
+export async function renderStatus(surface: CommandSurface, liveThinkingLevel?: string): Promise<string> {
 	const manager = surface.host.current();
 	const header = manager.getHeader();
 	const parent = header?.parentSession ? header.parentSession.split("/").pop() : "none";
@@ -36,7 +36,8 @@ export async function renderStatus(surface: CommandSurface): Promise<string> {
 	for (const probe of probes.values()) counts[probe.status] += 1;
 
 	const agent = surface.host.agent();
-	const reasoning = agent?.thinkingLevel ?? surface.contract?.reasoning.effort ?? "unknown";
+	// Pi's live level comes first: the host carries no agent under Pi's TUI.
+	const reasoning = liveThinkingLevel ?? agent?.thinkingLevel ?? surface.contract?.reasoning.effort ?? "unknown";
 
 	const prd = readPrdState(surface.cwd);
 	const prdLine = prd
@@ -62,6 +63,6 @@ export function registerStatusCommand(registry: CommandRegistry, surface: Comman
 		name: "status",
 		summary: "session identity, role bindings, reasoning level, backend health and session cost",
 		usage: "/status",
-		run: async (): Promise<CommandResult> => ({ ok: true, text: await renderStatus(surface) }),
+		run: async (_args, context): Promise<CommandResult> => ({ ok: true, text: await renderStatus(surface, context.session?.thinkingLevel) }),
 	});
 }
